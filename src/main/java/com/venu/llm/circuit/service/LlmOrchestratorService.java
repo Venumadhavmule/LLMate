@@ -20,17 +20,23 @@ public class LlmOrchestratorService {
 	}
 
 	public ChatResponseDto handleChat(ChatRequestDto requestDto) {
-		LlmPromptRequest llmRequest = chatMapper.toLlmPromptRequest(requestDto);
+	    LlmPromptRequest llmRequest = chatMapper.toLlmPromptRequest(requestDto);
 
-		LlmClient client = llmClientFactory.getClient(llmRequest.getProvider());
-		LlmPromptResponse llmResponse = client.chat(llmRequest);
+	    LlmClient client = llmClientFactory.getClient(llmRequest.getProvider());
+	    LlmPromptResponse llmResponse = client.chat(llmRequest);
 
-		return ChatResponseDto.builder()
-				.provider(llmResponse.getProvider())
-				.model(llmResponse.getModel())
-				.content(llmResponse.getContent())
-				.latencyMs(llmResponse.getLatencyMs())
-				.requestId(llmResponse.getRequestId())
-				.build();
+	    return ChatResponseDto.builder()
+	            .provider(llmResponse.getProvider().name())
+	            .model(llmResponse.getModel())
+	            .content(llmResponse.getContent())
+	            .latencyMs(llmResponse.getLatencyMs())
+	            .requestId(llmResponse.getRequestId())
+	            .promptTokens(llmResponse.getPromptTokens())
+	            .completionTokens(llmResponse.getCompletionTokens())
+	            .totalTokens(llmResponse.getTotalTokens())
+	            .thoughtsTokens(llmResponse.getThoughtsTokens())
+	            .modelVersion(llmResponse.getModelVersion())
+	            .build();
 	}
+
 }

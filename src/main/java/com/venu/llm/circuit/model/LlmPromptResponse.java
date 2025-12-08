@@ -8,11 +8,18 @@ import lombok.Data;
 @Data
 @Builder
 public class LlmPromptResponse {
-	
-	private LlmProviderEnum provider;
-	private String model;
-	private String content;
 
-	private long latencyMs;
-	private String requestId;
+    private LlmProviderEnum provider;
+    private String model;
+    private String content;
+
+    private long latencyMs;
+    private String requestId;
+
+    // New: usage + modelVersion
+    private Integer promptTokens;
+    private Integer completionTokens;
+    private Integer totalTokens;
+    private Integer thoughtsTokens;
+    private String modelVersion;
 }

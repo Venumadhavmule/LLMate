@@ -1,7 +1,5 @@
 package com.venu.llm.circuit.dto;
 
-import com.venu.llm.circuit.enums.LlmProviderEnum;
-
 import lombok.Builder;
 import lombok.Data;
 
@@ -9,14 +7,16 @@ import lombok.Data;
 @Builder
 public class ChatResponseDto {
 
-	private LlmProviderEnum provider;
+    private String provider;
+    private String model;
+    private String content;
 
-	private String model;
+    private long latencyMs;
+    private String requestId;
 
-	private String content;
-
-	// simple metadata – you can extend this
-	private long latencyMs;
-
-	private String requestId;
+    private Integer promptTokens;
+    private Integer completionTokens;
+    private Integer totalTokens;
+    private Integer thoughtsTokens;
+    private String modelVersion;
 }

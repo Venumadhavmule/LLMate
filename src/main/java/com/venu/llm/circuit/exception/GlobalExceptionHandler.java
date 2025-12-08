@@ -58,7 +58,7 @@ public class GlobalExceptionHandler {
 		return ResponseEntity.badRequest().body(response);
 	}	
 	
-		@ExceptionHandler(Exception.class)
+	@ExceptionHandler(Exception.class)
 	public ResponseEntity<ErrorResponseDto> handleUnexpected(Exception ex, HttpServletRequest request){
 	
 	ErrorResponseDto body = ErrorResponseDto.builder()
@@ -70,4 +70,19 @@ public class GlobalExceptionHandler {
 			
 		return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(body);
     }
+	
+	@ExceptionHandler(RateLimitExceededException.class)
+	public ResponseEntity<ErrorResponseDto> handleRateLimitException(RateLimitExceededException ex, HttpServletRequest request){
+		ErrorResponseDto body = ErrorResponseDto.builder()
+				// You might want to add a RATE_LIMIT_EXCEEDED to your ErrorCodeEnum
+				.errorCode(ErrorCodeEnum.INTERNAL_ERROR) 
+				.message("Rate Limit Exceeded: " + ex.getMessage())
+				.timestamp(OffsetDateTime.now())
+				.path(request.getRequestURI())
+				.details(List.of("Upstream provider rejected the request due to traffic volume"))
+				.build();
+		
+		// Fix: Return 429 TOO_MANY_REQUESTS, not 500
+		return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(body);
+	}
 }
