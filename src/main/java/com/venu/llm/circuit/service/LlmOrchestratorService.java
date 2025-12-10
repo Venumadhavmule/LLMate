@@ -20,9 +20,11 @@ public class LlmOrchestratorService {
 	}
 
 	public ChatResponseDto handleChat(ChatRequestDto requestDto) {
+		
 	    LlmPromptRequest llmRequest = chatMapper.toLlmPromptRequest(requestDto);
 
 	    LlmClient client = llmClientFactory.getClient(llmRequest.getProvider());
+	    
 	    LlmPromptResponse llmResponse = client.chat(llmRequest);
 
 	    return ChatResponseDto.builder()

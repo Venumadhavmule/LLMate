@@ -7,8 +7,9 @@ import lombok.Getter;
 @AllArgsConstructor
 public enum LlmProviderEnum {
 
-    GEMINI;
+    GEMINI("gemini");
     // later: OPENAI("openai"), OLLAMA("ollama"), ANTHROPIC("anthropic");
-
+	
+	private String name;
 
 }

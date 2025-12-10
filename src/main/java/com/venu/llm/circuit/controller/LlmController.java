@@ -20,6 +20,15 @@ import jakarta.validation.Valid;
  *   "model": "GEMINI_20_FLASH"
  * }
  */
+
+/** Best Combination:
+
+* Gemini (already integrated) - Google's offering
+* Groq - For speed with Llama/Mixtral models
+* Hugging Face - For model variety and experimentation
+* Ollama - For local/offline capability
+ */
+
 @RestController
 @RequestMapping("/api/v1/llm")
 public class LlmController {
