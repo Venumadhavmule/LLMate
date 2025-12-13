@@ -1,5 +1,7 @@
 package com.venu.llm.circuit.service.impl;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -21,6 +23,7 @@ import com.venu.llm.circuit.exception.LlmInvocationException;
 import com.venu.llm.circuit.exception.RateLimitExceededException;
 import com.venu.llm.circuit.model.LlmPromptRequest;
 import com.venu.llm.circuit.model.LlmPromptResponse;
+import com.venu.llm.circuit.service.ChatMemoryService;
 import com.venu.llm.circuit.service.LlmClient;
 
 import lombok.extern.slf4j.Slf4j;
@@ -29,291 +32,300 @@ import lombok.extern.slf4j.Slf4j;
 @Service
 public class GeminiLlmClient implements LlmClient {
 
-    private final ChatClient chatClient;
-    private final GeminiModelEnum defaultModel;
+	private final ChatClient chatClient;
+	private final GeminiModelEnum defaultModel;
+	private final ChatMemoryService memoryService;
 
-    public GeminiLlmClient(
-            ChatClient.Builder chatClientBuilder,
-            ChatClientBuilderConfigurer chatClientBuilderConfigurer,
-            @Value("${llm.gateway.default-gemini-model:GEMINI_25_FLASH}") String defaultModelName) {
+	public GeminiLlmClient(ChatClient.Builder chatClientBuilder,
+			ChatClientBuilderConfigurer chatClientBuilderConfigurer, 
+			ChatMemoryService memoryService,
+			@Value("${llm.gateway.default-gemini-model:GEMINI_25_FLASH}") String defaultModelName) {
 
-        this.chatClient = chatClientBuilderConfigurer.configure(chatClientBuilder).build();
-        this.defaultModel = Optional.ofNullable(GeminiModelEnum.fromAny(defaultModelName))
-                .orElseThrow(() -> new IllegalStateException("Invalid default Gemini model: " + defaultModelName));
-        
-        log.info("GeminiLlmClient initialized with default model: {}", this.defaultModel.getModelName());
-    }
+		this.chatClient = chatClientBuilderConfigurer.configure(chatClientBuilder).build();
+		this.memoryService = memoryService;
 
-    @Override
-    public LlmProviderEnum provider() {
-        return LlmProviderEnum.GEMINI;
-    }
+		this.defaultModel = Optional.ofNullable(GeminiModelEnum.fromAny(defaultModelName))
+				.orElseThrow(() -> new IllegalStateException("Invalid default Gemini model: " + defaultModelName));
 
-    @Override
-    public LlmPromptResponse chat(LlmPromptRequest request) {
-        long startTime = System.currentTimeMillis();
+		log.info("GeminiLlmClient initialized with default model: {}", this.defaultModel.getModelName());
+	}
 
-        // Resolve model: request override > default
-        GeminiModelEnum resolvedModel = resolveModel(request.getModel());
-        log.debug("Using Gemini model: {}", resolvedModel.getModelName());
+	@Override
+	public LlmProviderEnum provider() {
+		return LlmProviderEnum.GEMINI;
+	}
 
-        try {
-            // Build chat options with resolved model
-            GoogleGenAiChatOptions options = GoogleGenAiChatOptions.builder()
-                    .model(resolvedModel.getModelName())
-                    .build();
+	@Override
+	public LlmPromptResponse chat(LlmPromptRequest request) {
+		long startTime = System.currentTimeMillis();
 
-            // Execute chat request
-            ChatResponse chatResponse = chatClient.prompt()
-                    .options(options)
-                    .user(request.getPrompt())
-                    .call()
-                    .chatResponse();
+		// Resolve model: request override > default
+		GeminiModelEnum resolvedModel = resolveModel(request.getModel());
+		log.debug("Using Gemini model: {}", resolvedModel.getModelName());
 
-            // Extract response content
-            String content = extractContent(chatResponse);
-            log.info("Gemini response received. Length: {} chars", content != null ? content.length() : 0);
+		try {
+			// Build chat options with resolved model
+			GoogleGenAiChatOptions options = GoogleGenAiChatOptions.builder().model(resolvedModel.getModelName())
+					.build();
 
-            // Calculate latency
-            long latency = System.currentTimeMillis() - startTime;
+			String conversationId = request.getConversationId();
 
-            // Extract metadata
-            MetadataExtraction metadata = extractMetadata(chatResponse);
+			List<String> conversationContext = new ArrayList<>();
 
-            // Build and return response
-            return LlmPromptResponse.builder()
-                    .provider(LlmProviderEnum.GEMINI)
-                    .model(resolvedModel.getModelName())
-                    .content(content)
-                    .latencyMs(latency)
-                    .requestId(metadata.requestId)
-                    .promptTokens(metadata.promptTokens)
-                    .completionTokens(metadata.completionTokens)
-                    .totalTokens(metadata.totalTokens)
-                    .thoughtsTokens(metadata.thoughtsTokens)
-                    .modelVersion(metadata.modelVersion)
-                    .build();
+			if (conversationId != null) {
+				memoryService.getHistory(conversationId)
+						.forEach(m -> conversationContext.add(m.getRole() + ": " + m.getContent()));
+			}
+			
+			conversationContext.add("user: "+request.getPrompt());
 
-        } catch (RateLimitExceededException ex) {
-            // Re-throw rate limit exceptions as-is
-            log.error("Gemini rate limit exceeded: {}", ex.getMessage());
-            throw ex;
+			// Execute chat request
+			ChatResponse chatResponse = chatClient.prompt(conversationContext.toString()).options(options).call()
+					.chatResponse();
+			
+			log.info("Gemini Chat response: {}",chatResponse);
 
-        } catch (RestClientResponseException ex) {
-            // Handle HTTP errors from Gemini API
-            if (ex.getStatusCode().value() == HttpStatus.TOO_MANY_REQUESTS.value()) {
-                String msg = String.format("Gemini rate limit exceeded (429). Response: %s", 
-                        ex.getResponseBodyAsString());
-                log.error(msg);
-                throw new RateLimitExceededException(msg);
-            }
-            
-            String msg = String.format("Gemini API error %d: %s", 
-                    ex.getStatusCode().value(), 
-                    ex.getResponseBodyAsString());
-            log.error(msg);
-            throw new LlmInvocationException(msg, ex);
+			// Extract response content
+			String content = extractContent(chatResponse);
+			log.debug("response: {}",content);
+			log.info("Gemini response received. Length: {} chars", content != null ? content.length() : 0);
 
-        } catch (InvalidModelException ex) {
-            // Re-throw model validation exceptions
-            log.error("Invalid Gemini model specified: {}", ex.getMessage());
-            throw ex;
+			//save memory
+			if(content != null && conversationId != null) {
+				log.info("updating chat memory service for: {}",conversationId);
+				memoryService.appendMessage(conversationId, "user: ", request.getPrompt());
+				memoryService.appendMessage(conversationId, "assistant", chatResponse.getResult().getOutput().getText());
+				log.info("updated chat memory service for: {}",conversationId);
 
-        } catch (Exception ex) {
-            // Catch-all for unexpected errors
-            String msg = String.format("Unexpected error invoking Gemini model %s: %s", 
-                    resolvedModel.getModelName(), 
-                    ex.getMessage());
-            log.error(msg, ex);
-            throw new LlmInvocationException(msg, ex);
-        }
-    }
+			}
+			
+			// Calculate latency
+			long latency = System.currentTimeMillis() - startTime;
 
-    /**
-     * Resolves the model to use for the request
-     */
-    private GeminiModelEnum resolveModel(String requestedModel) {
-        if (requestedModel == null || requestedModel.isBlank()) {
-            return defaultModel;
-        }
+			// Extract metadata
+			MetadataExtraction metadata = extractMetadata(chatResponse);
 
-        GeminiModelEnum model = GeminiModelEnum.fromAny(requestedModel);
-        if (model == null) {
-            throw new InvalidModelException(requestedModel);
-        }
+			// Build and return response
+			return LlmPromptResponse.builder().provider(LlmProviderEnum.GEMINI).model(resolvedModel.getModelName())
+					.content(content).latencyMs(latency).requestId(metadata.requestId)
+					.promptTokens(metadata.promptTokens).completionTokens(metadata.completionTokens)
+					.totalTokens(metadata.totalTokens).thoughtsTokens(metadata.thoughtsTokens)
+					.modelVersion(metadata.modelVersion).build();
 
-        return model;
-    }
+		} catch (RateLimitExceededException ex) {
+			// Re-throw rate limit exceptions as-is
+			log.error("Gemini rate limit exceeded: {}", ex.getMessage());
+			throw ex;
 
-    /**
-     * Extracts content from chat response
-     */
-    private String extractContent(ChatResponse chatResponse) {
-        if (chatResponse == null || chatResponse.getResult() == null) {
-            log.warn("Received null or empty chat response");
-            return "";
-        }
+		} catch (RestClientResponseException ex) {
+			// Handle HTTP errors from Gemini API
+			if (ex.getStatusCode().value() == HttpStatus.TOO_MANY_REQUESTS.value()) {
+				String msg = String.format("Gemini rate limit exceeded (429). Response: %s",
+						ex.getResponseBodyAsString());
+				log.error(msg);
+				throw new RateLimitExceededException(msg);
+			}
 
-        if (chatResponse.getResult().getOutput() == null) {
-            log.warn("Chat response output is null");
-            return "";
-        }
+			String msg = String.format("Gemini API error %d: %s", ex.getStatusCode().value(),
+					ex.getResponseBodyAsString());
+			log.error(msg);
+			throw new LlmInvocationException(msg, ex);
 
-        return chatResponse.getResult().getOutput().getText();
-    }
+		} catch (InvalidModelException ex) {
+			// Re-throw model validation exceptions
+			log.error("Invalid Gemini model specified: {}", ex.getMessage());
+			throw ex;
 
-    /**
-     * Extracts all metadata from chat response
-     */
-    private MetadataExtraction extractMetadata(ChatResponse chatResponse) {
-        MetadataExtraction extraction = new MetadataExtraction();
+		} catch (Exception ex) {
+			// Catch-all for unexpected errors
+			String msg = String.format("Unexpected error invoking Gemini model %s: %s", resolvedModel.getModelName(),
+					ex.getMessage());
+			log.error(msg, ex);
+			throw new LlmInvocationException(msg, ex);
+		}
+	}
 
-        if (chatResponse == null) {
-            log.warn("Cannot extract metadata from null chat response");
-            return extraction;
-        }
+	/**
+	 * Resolves the model to use for the request
+	 */
+	private GeminiModelEnum resolveModel(String requestedModel) {
+		if (requestedModel == null || requestedModel.isBlank()) {
+			return defaultModel;
+		}
 
-        ChatResponseMetadata metadata = chatResponse.getMetadata();
-        if (metadata == null) {
-            log.debug("No metadata available in chat response");
-            return extraction;
-        }
+		GeminiModelEnum model = GeminiModelEnum.fromAny(requestedModel);
+		if (model == null) {
+			throw new InvalidModelException(requestedModel);
+		}
 
-        // Extract request ID - Gemini may not provide one, so generate fallback
-        extraction.requestId = extractRequestId(metadata);
+		return model;
+	}
 
-        // Extract usage metadata
-        extractUsageMetadata(metadata, extraction);
+	/**
+	 * Extracts content from chat response
+	 */
+	private String extractContent(ChatResponse chatResponse) {
+		if (chatResponse == null || chatResponse.getResult() == null) {
+			log.warn("Received null or empty chat response");
+			return "";
+		}
 
-        // Extract model version
-        extraction.modelVersion = extractModelVersion(metadata);
+		if (chatResponse.getResult().getOutput() == null) {
+			log.warn("Chat response output is null");
+			return "";
+		}
 
-        log.debug("Extracted metadata - RequestId: {}, Tokens: {}/{}/{}, ModelVersion: {}", 
-                extraction.requestId, 
-                extraction.promptTokens, 
-                extraction.completionTokens, 
-                extraction.totalTokens,
-                extraction.modelVersion);
+		return chatResponse.getResult().getOutput().getText();
+	}
 
-        return extraction;
-    }
+	/**
+	 * Extracts all metadata from chat response
+	 */
+	private MetadataExtraction extractMetadata(ChatResponse chatResponse) {
+		MetadataExtraction extraction = new MetadataExtraction();
 
-    /**
-     * Extracts or generates request ID
-     */
-    private String extractRequestId(ChatResponseMetadata metadata) {
-        // Try to get ID from metadata
-        String id = metadata.getId();
-        if (id != null && !id.isBlank()) {
-            return id;
-        }
+		if (chatResponse == null) {
+			log.warn("Cannot extract metadata from null chat response");
+			return extraction;
+		}
 
-        // Try alternative metadata fields that might contain an ID
-        Object requestIdObj = metadata.get("requestId");
-        if (requestIdObj != null) {
-            String reqId = requestIdObj.toString();
-            if (!reqId.isBlank()) {
-                return reqId;
-            }
-        }
+		ChatResponseMetadata metadata = chatResponse.getMetadata();
+		if (metadata == null) {
+			log.debug("No metadata available in chat response");
+			return extraction;
+		}
 
-        // Gemini doesn't always provide a request ID, so generate one
-        String generatedId = "gemini-" + UUID.randomUUID().toString();
-        log.debug("No request ID in metadata, generated: {}", generatedId);
-        return generatedId;
-    }
+		// Extract request ID - Gemini may not provide one, so generate fallback
+		extraction.requestId = extractRequestId(metadata);
 
-    /**
-     * Extracts usage metadata (token counts)
-     */
-    private void extractUsageMetadata(ChatResponseMetadata metadata, MetadataExtraction extraction) {
-        // Try to get usage metadata
-        Object usageObj = metadata.get("usageMetadata");
-        if (usageObj instanceof Map<?, ?> usageMap) {
-            extraction.promptTokens = extractIntegerValue(usageMap, "promptTokenCount");
-            extraction.completionTokens = extractIntegerValue(usageMap, "candidatesTokenCount");
-            extraction.totalTokens = extractIntegerValue(usageMap, "totalTokenCount");
-            extraction.thoughtsTokens = extractIntegerValue(usageMap, "thoughtsTokenCount");
-            return;
-        }
+		// Extract usage metadata
+		extractUsageMetadata(metadata, extraction);
 
-        // Try alternative structure - Spring AI might expose usage differently
-        if (metadata.getUsage() != null) {
-            extraction.promptTokens = toInteger(metadata.getUsage().getPromptTokens());
-            extraction.completionTokens = toInteger(metadata.getUsage().getTotalTokens());
-            extraction.totalTokens = toInteger(metadata.getUsage().getTotalTokens());
-        }
-    }
+		// Extract model version
+		extraction.modelVersion = extractModelVersion(metadata);
 
-    /**
-     * Extracts integer value from a map
-     */
-    private Integer extractIntegerValue(Map<?, ?> map, String key) {
-        Object value = map.get(key);
-        return toInteger(value);
-    }
+		log.debug("Extracted metadata - RequestId: {}, Tokens: {}/{}/{}, ModelVersion: {}", extraction.requestId,
+				extraction.promptTokens, extraction.completionTokens, extraction.totalTokens, extraction.modelVersion);
 
-    /**
-     * Extracts model version from metadata
-     */
-    private String extractModelVersion(ChatResponseMetadata metadata) {
-        // Try direct modelVersion field
-        Object versionObj = metadata.get("modelVersion");
-        if (versionObj instanceof String version && !version.isBlank()) {
-            return version;
-        }
+		return extraction;
+	}
 
-        // Try alternative fields
-        Object modelObj = metadata.get("model");
-        if (modelObj instanceof String model && !model.isBlank()) {
-            return model;
-        }
+	/**
+	 * Extracts or generates request ID
+	 */
+	private String extractRequestId(ChatResponseMetadata metadata) {
+		// Try to get ID from metadata
+		String id = metadata.getId();
+		if (id != null && !id.isBlank()) {
+			return id;
+		}
 
-        return null;
-    }
+		// Try alternative metadata fields that might contain an ID
+		Object requestIdObj = metadata.get("requestId");
+		if (requestIdObj != null) {
+			String reqId = requestIdObj.toString();
+			if (!reqId.isBlank()) {
+				return reqId;
+			}
+		}
 
-    /**
-     * Safely converts various types to Integer
-     */
-    private Integer toInteger(Object value) {
-        if (value == null) {
-            return null;
-        }
+		// Gemini doesn't always provide a request ID, so generate one
+		String generatedId = "gemini-" + UUID.randomUUID().toString();
+		log.debug("No request ID in metadata, generated: {}", generatedId);
+		return generatedId;
+	}
 
-        if (value instanceof Integer integer) {
-            return integer;
-        }
+	/**
+	 * Extracts usage metadata (token counts)
+	 */
+	private void extractUsageMetadata(ChatResponseMetadata metadata, MetadataExtraction extraction) {
+		// Try to get usage metadata
+		Object usageObj = metadata.get("usageMetadata");
+		if (usageObj instanceof Map<?, ?> usageMap) {
+			extraction.promptTokens = extractIntegerValue(usageMap, "promptTokenCount");
+			extraction.completionTokens = extractIntegerValue(usageMap, "candidatesTokenCount");
+			extraction.totalTokens = extractIntegerValue(usageMap, "totalTokenCount");
+			extraction.thoughtsTokens = extractIntegerValue(usageMap, "thoughtsTokenCount");
+			return;
+		}
 
-        if (value instanceof Long longValue) {
-            return longValue.intValue();
-        }
+		// Try alternative structure - Spring AI might expose usage differently
+		if (metadata.getUsage() != null) {
+			extraction.promptTokens = toInteger(metadata.getUsage().getPromptTokens());
+			extraction.completionTokens = toInteger(metadata.getUsage().getTotalTokens());
+			extraction.totalTokens = toInteger(metadata.getUsage().getTotalTokens());
+		}
+	}
 
-        if (value instanceof Number number) {
-            return number.intValue();
-        }
+	/**
+	 * Extracts integer value from a map
+	 */
+	private Integer extractIntegerValue(Map<?, ?> map, String key) {
+		Object value = map.get(key);
+		return toInteger(value);
+	}
 
-        if (value instanceof String stringValue) {
-            try {
-                return Integer.parseInt(stringValue.trim());
-            } catch (NumberFormatException e) {
-                log.debug("Could not parse '{}' as integer", stringValue);
-                return null;
-            }
-        }
+	/**
+	 * Extracts model version from metadata
+	 */
+	private String extractModelVersion(ChatResponseMetadata metadata) {
+		// Try direct modelVersion field
+		Object versionObj = metadata.get("modelVersion");
+		if (versionObj instanceof String version && !version.isBlank()) {
+			return version;
+		}
 
-        log.debug("Unexpected type for integer conversion: {}", value.getClass());
-        return null;
-    }
+		// Try alternative fields
+		Object modelObj = metadata.get("model");
+		if (modelObj instanceof String model && !model.isBlank()) {
+			return model;
+		}
 
-    /**
-     * Internal class to hold extracted metadata
-     */
-    private static class MetadataExtraction {
-        String requestId;
-        Integer promptTokens;
-        Integer completionTokens;
-        Integer totalTokens;
-        Integer thoughtsTokens;
-        String modelVersion;
-    }
+		return null;
+	}
+
+	/**
+	 * Safely converts various types to Integer
+	 */
+	private Integer toInteger(Object value) {
+		if (value == null) {
+			return null;
+		}
+
+		if (value instanceof Integer integer) {
+			return integer;
+		}
+
+		if (value instanceof Long longValue) {
+			return longValue.intValue();
+		}
+
+		if (value instanceof Number number) {
+			return number.intValue();
+		}
+
+		if (value instanceof String stringValue) {
+			try {
+				return Integer.parseInt(stringValue.trim());
+			} catch (NumberFormatException e) {
+				log.debug("Could not parse '{}' as integer", stringValue);
+				return null;
+			}
+		}
+
+		log.debug("Unexpected type for integer conversion: {}", value.getClass());
+		return null;
+	}
+
+	/**
+	 * Internal class to hold extracted metadata
+	 */
+	private static class MetadataExtraction {
+		String requestId;
+		Integer promptTokens;
+		Integer completionTokens;
+		Integer totalTokens;
+		Integer thoughtsTokens;
+		String modelVersion;
+	}
 }

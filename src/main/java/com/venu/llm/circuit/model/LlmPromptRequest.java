@@ -18,4 +18,6 @@ public class LlmPromptRequest {
 	private String prompt;
 
 	private String model;
+	
+	private String conversationId;
 }

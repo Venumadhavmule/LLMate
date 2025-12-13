@@ -19,5 +19,7 @@ public class ChatRequestDto {
     // optional: overrides default model for that provider; for Gemini, can be:
     // "GEMINI_20_FLASH" or "gemini-2.0-flash"
 	private String model;
+	
+	private String conversationId; 
 
 }
