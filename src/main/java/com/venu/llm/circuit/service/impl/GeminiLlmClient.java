@@ -10,7 +10,6 @@ import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.google.genai.GoogleGenAiChatOptions;
-import org.springframework.ai.model.chat.client.autoconfigure.ChatClientBuilderConfigurer;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -36,12 +35,11 @@ public class GeminiLlmClient implements LlmClient {
 	private final GeminiModelEnum defaultModel;
 	private final ChatMemoryService memoryService;
 
-	public GeminiLlmClient(ChatClient.Builder chatClientBuilder,
-			ChatClientBuilderConfigurer chatClientBuilderConfigurer, 
+	public GeminiLlmClient(ChatClient chatClient,
 			ChatMemoryService memoryService,
 			@Value("${llm.gateway.default-gemini-model:GEMINI_25_FLASH}") String defaultModelName) {
 
-		this.chatClient = chatClientBuilderConfigurer.configure(chatClientBuilder).build();
+		this.chatClient = chatClient;
 		this.memoryService = memoryService;
 
 		this.defaultModel = Optional.ofNullable(GeminiModelEnum.fromAny(defaultModelName))
