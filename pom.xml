@@ -51,6 +51,14 @@
             <artifactId>spring-ai-starter-model-google-genai</artifactId>
         </dependency>
         
+		<!-- Spring AI: OpenAI (managed by BOM) -->
+		<dependency>
+		   <groupId>org.springframework.ai</groupId>
+		   <artifactId>spring-ai-starter-model-openai</artifactId>
+		</dependency>
+				
+
+        
 		<!-- ModelMapper for DTO <-> POJO mapping -->
         <dependency>
             <groupId>org.modelmapper</groupId>
