@@ -1,0 +1,56 @@
+version: '3.9'
+
+# ─────────────────────────────────────────────────────────────────────
+# LLMate — docker-compose.yml
+#
+# Starts Ollama for local free LLM inference alongside LLMate.
+#
+# Usage:
+#   docker compose up -d
+#   docker exec -it llmate-ollama ollama pull llama3.2
+#   docker exec -it llmate-ollama ollama pull nomic-embed-text
+#
+#   # Then run LLMate:
+#   export OPENAI_API_KEY=sk-...
+#   export ANTHROPIC_API_KEY=sk-ant-...
+#   mvn spring-boot:run
+# ─────────────────────────────────────────────────────────────────────
+
+services:
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: llmate-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-data:/root/.ollama
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:11434/api/tags"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    environment:
+      - OLLAMA_KEEP_ALIVE=24h   # Keep models in memory for 24h
+
+  # Optional: pull default models automatically on first start
+  ollama-init:
+    image: ollama/ollama:latest
+    container_name: llmate-ollama-init
+    depends_on:
+      ollama:
+        condition: service_healthy
+    entrypoint: >
+      sh -c "
+        ollama pull llama3.2 &&
+        ollama pull nomic-embed-text &&
+        echo 'Ollama models ready!'
+      "
+    environment:
+      - OLLAMA_HOST=ollama:11434
+    restart: "no"
+
+volumes:
+  ollama-data:
+    name: llmate-ollama-data
