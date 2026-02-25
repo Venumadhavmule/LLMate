@@ -31,15 +31,21 @@ import java.util.UUID;
 /**
  * LLMate provider adapter for OpenAI.
  *
- * <p>Enabled by setting {@code llmate.providers.openai.enabled=true} in application.properties.
+ * <p>
+ * Enabled by setting {@code llmate.providers.openai.enabled=true} in
+ * application.properties.
  *
- * <p>Supported models:
+ * <p>
+ * Supported models:
  * <ul>
- *   <li>Chat: gpt-4o, gpt-4o-mini, gpt-4-turbo, gpt-3.5-turbo, o1, o1-mini</li>
- *   <li>Embedding: text-embedding-3-small, text-embedding-3-large, text-embedding-ada-002</li>
+ * <li>Chat: gpt-4o, gpt-4o-mini, gpt-4-turbo, gpt-3.5-turbo, o1, o1-mini</li>
+ * <li>Embedding: text-embedding-3-small, text-embedding-3-large,
+ * text-embedding-ada-002</li>
  * </ul>
  *
- * <p>Required config:
+ * <p>
+ * Required config:
+ * 
  * <pre>
  * llmate.providers.openai.enabled=true
  * spring.ai.openai.api-key=sk-...
@@ -51,39 +57,45 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
 
     private static final Logger log = LoggerFactory.getLogger(OpenAiProviderAdapter.class);
 
-    private final OpenAiChatModel      chatModel;
+    private final OpenAiChatModel chatModel;
     private final OpenAiEmbeddingModel embeddingModel;
 
     public OpenAiProviderAdapter(OpenAiChatModel chatModel, OpenAiEmbeddingModel embeddingModel) {
-        this.chatModel      = chatModel;
+        this.chatModel = chatModel;
         this.embeddingModel = embeddingModel;
-        log.info("LLMate ➤ OpenAI provider ready");
+        log.info("LLMate >> OpenAI provider ready");
     }
 
-    @Override public String providerId()   { return "openai"; }
-    @Override public String displayName()  { return "OpenAI"; }
+    @Override
+    public String providerId() {
+        return "openai";
+    }
+
+    @Override
+    public String displayName() {
+        return "OpenAI";
+    }
 
     @Override
     public Set<LlmCapability> capabilities() {
         return Set.of(
-            LlmCapability.CHAT,
-            LlmCapability.STREAMING,
-            LlmCapability.EMBEDDINGS,
-            LlmCapability.TOOL_CALLING,
-            LlmCapability.VISION,
-            LlmCapability.JSON_MODE
-        );
+                LlmCapability.CHAT,
+                LlmCapability.STREAMING,
+                LlmCapability.EMBEDDINGS,
+                LlmCapability.TOOL_CALLING,
+                LlmCapability.VISION,
+                LlmCapability.JSON_MODE);
     }
 
     // ── Chat ──────────────────────────────────────────────────
 
     @Override
     public LlmChatResponse chat(LlmChatRequest request) {
-        log.debug("OpenAI ▶ chat model={} messages={}", request.model(), request.messages().size());
+        log.debug("OpenAI > chat model={} messages={}", request.model(), request.messages().size());
         try {
             ChatResponse response = chatModel.call(buildPrompt(request));
             LlmChatResponse result = mapResponse(request, response);
-            log.debug("OpenAI ✓ chat tokens={}", result.usage().totalTokens());
+            log.debug("OpenAI [OK] chat tokens={}", result.usage().totalTokens());
             return result;
         } catch (Exception ex) {
             throw mapException("openai", ex);
@@ -92,42 +104,44 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
 
     @Override
     public Flux<LlmStreamChunk> chatStream(LlmChatRequest request) {
-        log.debug("OpenAI ▶ stream model={}", request.model());
+        log.debug("OpenAI > stream model={}", request.model());
         String streamId = UUID.randomUUID().toString();
 
         return chatModel.stream(buildPrompt(request))
-            .map(chunk -> {
-                String delta = "";
-                boolean done = false;
-                if (chunk.getResult() != null && chunk.getResult().getOutput() != null) {
-                    delta = chunk.getResult().getOutput().getContent();
-                    if (delta == null) delta = "";
-                    if (chunk.getResult().getMetadata() != null) {
-                        done = "stop".equalsIgnoreCase(chunk.getResult().getMetadata().getFinishReason());
+                .map(chunk -> {
+                    String delta = "";
+                    boolean done = false;
+                    if (chunk.getResult() != null && chunk.getResult().getOutput() != null) {
+                        delta = chunk.getResult().getOutput().getText();
+                        if (delta == null)
+                            delta = "";
+                        if (chunk.getResult().getMetadata() != null) {
+                            done = "stop".equalsIgnoreCase(chunk.getResult().getMetadata().getFinishReason());
+                        }
                     }
-                }
-                return new LlmStreamChunk(streamId, "openai", request.model(), delta, done, null);
-            })
-            .onErrorMap(ex -> mapException("openai", ex));
+                    return new LlmStreamChunk(streamId, "openai", request.model(), delta, done, null);
+                })
+                .onErrorMap(ex -> mapException("openai", ex));
     }
 
     // ── Embeddings ────────────────────────────────────────────
 
     @Override
     public LlmEmbeddingResponse embed(LlmEmbeddingRequest request) {
-        log.debug("OpenAI ▶ embed model={} inputs={}", request.model(), request.inputs().size());
+        log.debug("OpenAI > embed model={} inputs={}", request.model(), request.inputs().size());
         try {
             String model = request.model() != null ? request.model() : "text-embedding-3-small";
             OpenAiEmbeddingOptions opts = OpenAiEmbeddingOptions.builder().model(model).build();
             var response = embeddingModel.call(new EmbeddingRequest(request.inputs(), opts));
 
             List<float[]> vectors = response.getResults().stream()
-                .map(r -> {
-                    var v   = r.getOutput();
-                    float[] arr = new float[v.size()];
-                    for (int i = 0; i < v.size(); i++) arr[i] = v.get(i).floatValue();
-                    return arr;
-                }).toList();
+                    .map(r -> {
+                        var v = r.getOutput();
+                        float[] arr = new float[v.length];
+                        for (int i = 0; i < v.length; i++)
+                            arr[i] = v.length;
+                        return arr;
+                    }).toList();
 
             int promptTokens = 0;
             if (response.getMetadata() != null
@@ -135,8 +149,8 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
                     && response.getMetadata().getUsage().getPromptTokens() != null) {
                 promptTokens = response.getMetadata().getUsage().getPromptTokens().intValue();
             }
-            log.debug("OpenAI ✓ embed vectors={} dims={}", vectors.size(),
-                vectors.isEmpty() ? 0 : vectors.get(0).length);
+            log.debug("OpenAI [OK] embed vectors={} dims={}", vectors.size(),
+                    vectors.isEmpty() ? 0 : vectors.get(0).length);
             return new LlmEmbeddingResponse("openai", model, vectors, LlmUsage.of(promptTokens, 0));
         } catch (Exception ex) {
             throw mapException("openai", ex);
@@ -149,23 +163,26 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
         List<Message> msgs = new ArrayList<>();
         for (LlmMessage m : req.messages()) {
             msgs.add(switch (m.role()) {
-                case SYSTEM    -> new SystemMessage(m.content());
+                case SYSTEM -> new SystemMessage(m.content());
                 case ASSISTANT -> new AssistantMessage(m.content());
-                default        -> new UserMessage(m.content());
+                default -> new UserMessage(m.content());
             });
         }
         OpenAiChatOptions.Builder opts = OpenAiChatOptions.builder().model(req.model());
-        if (req.temperature() != null) opts.temperature(req.temperature().floatValue());
-        if (req.maxTokens()   != null) opts.maxTokens(req.maxTokens());
+        if (req.temperature() != null)
+            opts.temperature((double) req.temperature());
+        if (req.maxTokens() != null)
+            opts.maxTokens(req.maxTokens());
         return new Prompt(msgs, opts.build());
     }
 
     private LlmChatResponse mapResponse(LlmChatRequest req, ChatResponse spring) {
-        String content      = "";
+        String content = "";
         String finishReason = "stop";
         if (spring.getResult() != null && spring.getResult().getOutput() != null) {
-            content = spring.getResult().getOutput().getContent();
-            if (content == null) content = "";
+            content = spring.getResult().getOutput().getText();
+            if (content == null)
+                content = "";
             if (spring.getResult().getMetadata() != null
                     && spring.getResult().getMetadata().getFinishReason() != null) {
                 finishReason = spring.getResult().getMetadata().getFinishReason();
@@ -174,13 +191,13 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
         LlmUsage usage = LlmUsage.empty();
         if (spring.getMetadata() != null && spring.getMetadata().getUsage() != null) {
             var u = spring.getMetadata().getUsage();
-            int p = u.getPromptTokens()     != null ? u.getPromptTokens().intValue()     : 0;
-            int c = u.getGenerationTokens() != null ? u.getGenerationTokens().intValue() : 0;
+            int p = u.getPromptTokens() != null ? u.getPromptTokens().intValue() : 0;
+            int c = u.getTotalTokens() != null ? u.getCompletionTokens().intValue() : 0;
             usage = LlmUsage.of(p, c);
         }
         return new LlmChatResponse(UUID.randomUUID().toString(), "openai", req.model(),
-            List.of(new LlmChoice(0, LlmMessage.assistant(content), finishReason)),
-            usage, Instant.now());
+                List.of(new LlmChoice(0, LlmMessage.assistant(content), finishReason)),
+                usage, Instant.now());
     }
 
     private LlmProviderException mapException(String provider, Throwable ex) {

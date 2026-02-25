@@ -14,10 +14,14 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Central registry of all active {@link LlmProviderAdapter} instances.
  *
- * <p>Spring auto-injects every bean implementing {@link LlmProviderAdapter}.
- * No manual registration needed — just annotate your adapter with {@code @Component}.
+ * <p>
+ * Spring auto-injects every bean implementing {@link LlmProviderAdapter}.
+ * No manual registration needed — just annotate your adapter with
+ * {@code @Component}.
  *
- * <p>Adapters can be added dynamically at runtime via {@link #register(LlmProviderAdapter)}.
+ * <p>
+ * Adapters can be added dynamically at runtime via
+ * {@link #register(LlmProviderAdapter)}.
  */
 @Component
 public class ProviderRegistry {
@@ -32,28 +36,29 @@ public class ProviderRegistry {
     public ProviderRegistry(List<LlmProviderAdapter> adapters) {
         if (adapters.isEmpty()) {
             log.warn("""
-                ╔══════════════════════════════════════════════════════════════╗
-                ║  LLMate WARNING: No provider adapters registered!            ║
-                ║  Enable at least one provider in application.properties:     ║
-                ║    llmate.providers.openai.enabled=true                      ║
-                ║    llmate.providers.anthropic.enabled=true                   ║
-                ║    llmate.providers.ollama.enabled=true                      ║
-                ╚══════════════════════════════════════════════════════════════╝
-                """);
+                    +==============================================================+
+                    |  LLMate WARNING: No provider adapters registered!             |
+                    |  Enable at least one provider in application.properties:      |
+                    |    llmate.providers.openai.enabled=true                       |
+                    |    llmate.providers.anthropic.enabled=true                    |
+                    |    llmate.providers.ollama.enabled=true                       |
+                    +==============================================================+
+                    """);
         }
 
         adapters.forEach(adapter -> {
             this.adapters.put(adapter.providerId(), adapter);
-            log.info("LLMate ✓ Registered provider: [{}] {} | capabilities: {}",
-                adapter.providerId(),
-                adapter.displayName(),
-                adapter.capabilities());
+            log.info("LLMate [OK] Registered provider: [{}] {} | capabilities: {}",
+                    adapter.providerId(),
+                    adapter.displayName(),
+                    adapter.capabilities());
         });
     }
 
     /** Find an adapter by its provider ID. */
     public Optional<LlmProviderAdapter> find(String providerId) {
-        if (providerId == null) return Optional.empty();
+        if (providerId == null)
+            return Optional.empty();
         return Optional.ofNullable(adapters.get(providerId));
     }
 
@@ -73,7 +78,7 @@ public class ProviderRegistry {
      */
     public void register(LlmProviderAdapter adapter) {
         adapters.put(adapter.providerId(), adapter);
-        log.info("LLMate ✓ Dynamically registered provider: [{}]", adapter.providerId());
+        log.info("LLMate [OK] Dynamically registered provider: [{}]", adapter.providerId());
     }
 
     /** Count of registered providers. */
