@@ -59,10 +59,24 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
 
     private final OpenAiChatModel chatModel;
     private final OpenAiEmbeddingModel embeddingModel;
+    private final java.util.Optional<org.springframework.ai.openai.OpenAiImageModel> imageModel;
+    private final java.util.Optional<org.springframework.ai.openai.OpenAiAudioTranscriptionModel> transcriptionModel;
+    private final java.util.Optional<org.springframework.ai.openai.OpenAiAudioSpeechModel> speechModel;
+    private final java.util.Optional<org.springframework.ai.openai.OpenAiModerationModel> moderationModel;
 
-    public OpenAiProviderAdapter(OpenAiChatModel chatModel, OpenAiEmbeddingModel embeddingModel) {
+    public OpenAiProviderAdapter(
+            OpenAiChatModel chatModel,
+            OpenAiEmbeddingModel embeddingModel,
+            java.util.Optional<org.springframework.ai.openai.OpenAiImageModel> imageModel,
+            java.util.Optional<org.springframework.ai.openai.OpenAiAudioTranscriptionModel> transcriptionModel,
+            java.util.Optional<org.springframework.ai.openai.OpenAiAudioSpeechModel> speechModel,
+            java.util.Optional<org.springframework.ai.openai.OpenAiModerationModel> moderationModel) {
         this.chatModel = chatModel;
         this.embeddingModel = embeddingModel;
+        this.imageModel = imageModel;
+        this.transcriptionModel = transcriptionModel;
+        this.speechModel = speechModel;
+        this.moderationModel = moderationModel;
         log.info("LLMate >> OpenAI provider ready");
     }
 
@@ -84,7 +98,12 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
                 LlmCapability.EMBEDDINGS,
                 LlmCapability.TOOL_CALLING,
                 LlmCapability.VISION,
-                LlmCapability.JSON_MODE);
+                LlmCapability.JSON_MODE,
+                LlmCapability.IMAGE_GENERATION,
+                LlmCapability.AUDIO_TRANSCRIPTION,
+                LlmCapability.AUDIO_TTS,
+                LlmCapability.MODERATION,
+                LlmCapability.MULTIMODAL);
     }
 
     // ── Chat ──────────────────────────────────────────────────
@@ -152,6 +171,116 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
             log.debug("OpenAI [OK] embed vectors={} dims={}", vectors.size(),
                     vectors.isEmpty() ? 0 : vectors.get(0).length);
             return new LlmEmbeddingResponse("openai", model, vectors, LlmUsage.of(promptTokens, 0));
+        } catch (Exception ex) {
+            throw mapException("openai", ex);
+        }
+    }
+
+    // ── Advanced Capabilities ─────────────────────────────────
+
+    @Override
+    public LlmImageResponse generateImage(LlmImageRequest request) {
+        if (imageModel.isEmpty()) {
+            throw new UnsupportedOperationException("OpenAI image generation is not configured");
+        }
+        try {
+            org.springframework.ai.image.ImageOptions options = org.springframework.ai.openai.OpenAiImageOptions
+                    .builder()
+                    .withModel(request.model() != null ? request.model() : "dall-e-3")
+                    .withN(request.n() != null ? request.n() : 1)
+                    .withWidth(1024)
+                    .withHeight(1024)
+                    .build();
+
+            var prompt = new org.springframework.ai.image.ImagePrompt(request.prompt(), options);
+            var response = imageModel.get().call(prompt);
+
+            List<LlmImageResponse.GeneratedImage> generated = response.getResults().stream()
+                    .map(r -> new LlmImageResponse.GeneratedImage(
+                            r.getOutput().getUrl(),
+                            r.getOutput().getB64Json(),
+                            null))
+                    .toList();
+
+            return new LlmImageResponse("openai", request.model(), generated, java.time.Instant.now());
+        } catch (Exception ex) {
+            throw mapException("openai", ex);
+        }
+    }
+
+    @Override
+    public LlmTranscriptionResponse transcribe(LlmTranscriptionRequest request) {
+        if (transcriptionModel.isEmpty()) {
+            throw new UnsupportedOperationException("OpenAI audio transcription is not configured");
+        }
+        try {
+            org.springframework.ai.audio.transcription.AudioTranscriptionOptions options = org.springframework.ai.openai.OpenAiAudioTranscriptionOptions
+                    .builder()
+                    .model(request.model() != null ? request.model() : "whisper-1")
+                    .language(request.language())
+                    .prompt(request.prompt())
+                    .temperature(request.temperature() != null ? request.temperature() : 0.0f)
+                    .build();
+
+            var prompt = new org.springframework.ai.audio.transcription.AudioTranscriptionPrompt(
+                    request.audioResource(), options);
+            var response = transcriptionModel.get().call(prompt);
+
+            return new LlmTranscriptionResponse("openai", request.model(), response.getResult().getOutput(), null, null,
+                    null);
+        } catch (Exception ex) {
+            throw mapException("openai", ex);
+        }
+    }
+
+    @Override
+    public LlmTtsResponse textToSpeech(LlmTtsRequest request) {
+        if (speechModel.isEmpty()) {
+            throw new UnsupportedOperationException("OpenAI text-to-speech is not configured");
+        }
+        try {
+            org.springframework.ai.openai.OpenAiAudioSpeechOptions options = org.springframework.ai.openai.OpenAiAudioSpeechOptions
+                    .builder()
+                    .model(request.model() != null ? request.model() : "tts-1")
+                    .voice(org.springframework.ai.openai.api.OpenAiAudioApi.SpeechRequest.Voice
+                            .valueOf(request.voice() != null ? request.voice() : "ALLOY"))
+                    .speed(request.speed() != null ? request.speed() : 1.0f)
+                    .build();
+
+            var prompt = new org.springframework.ai.openai.audio.speech.SpeechPrompt(request.input(), options);
+            var response = speechModel.get().call(prompt);
+
+            return new LlmTtsResponse("openai", request.model(), response.getResult().getOutput(),
+                    request.responseFormat());
+        } catch (Exception ex) {
+            throw mapException("openai", ex);
+        }
+    }
+
+    @Override
+    public LlmModerationResponse moderate(LlmModerationRequest request) {
+        if (moderationModel.isEmpty()) {
+            throw new UnsupportedOperationException("OpenAI content moderation is not configured");
+        }
+        try {
+            var prompt = new org.springframework.ai.moderation.ModerationPrompt(request.input());
+            var response = moderationModel.get().call(prompt);
+
+            boolean flagged = false;
+            var modOutput = response.getResult().getOutput();
+            if (modOutput != null && modOutput.getResults() != null && !modOutput.getResults().isEmpty()) {
+                var firstHit = modOutput.getResults().get(0);
+                if (firstHit != null) {
+                    flagged = firstHit.isFlagged();
+                }
+            }
+
+            return new LlmModerationResponse(
+                    "openai",
+                    request.model(),
+                    flagged,
+                    java.util.Collections.emptyMap(),
+                    java.util.Collections.emptyMap());
         } catch (Exception ex) {
             throw mapException("openai", ex);
         }

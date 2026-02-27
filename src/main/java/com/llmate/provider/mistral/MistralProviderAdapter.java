@@ -48,7 +48,8 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
 
   private final MistralAiChatModel chatModel;
 
-  public MistralProviderAdapter(MistralAiChatModel chatModel) {
+  public MistralProviderAdapter(
+      MistralAiChatModel chatModel) {
     this.chatModel = chatModel;
     log.info("LLMate >> Mistral AI provider ready");
   }
@@ -69,7 +70,8 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
         LlmCapability.CHAT,
         LlmCapability.STREAMING,
         LlmCapability.TOOL_CALLING,
-        LlmCapability.JSON_MODE);
+        LlmCapability.JSON_MODE,
+        LlmCapability.MODERATION);
   }
 
   @Override
@@ -142,6 +144,12 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
     return new LlmChatResponse(UUID.randomUUID().toString(), "mistral", req.model(),
         List.of(new LlmChoice(0, LlmMessage.assistant(content), finishReason)),
         usage, Instant.now());
+  }
+
+  @Override
+  public LlmModerationResponse moderate(LlmModerationRequest request) {
+    throw new UnsupportedOperationException(
+        "Mistral content moderation is not configured or available in this Spring AI version");
   }
 
   private LlmProviderException mapException(Throwable ex) {

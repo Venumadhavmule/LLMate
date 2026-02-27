@@ -78,6 +78,7 @@ public class AnthropicProviderAdapter implements LlmProviderAdapter {
                 LlmCapability.CHAT,
                 LlmCapability.STREAMING,
                 LlmCapability.TOOL_CALLING,
+                LlmCapability.MULTIMODAL,
                 LlmCapability.VISION);
     }
 
