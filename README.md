@@ -22,11 +22,17 @@ Route to OpenAI, Anthropic, and Ollama from a single endpoint — no code change
 
 ## Providers
 
-| Provider  | Chat | Streaming | Embeddings | Notes                     |
-|-----------|------|-----------|------------|---------------------------|
-| OpenAI    | ✅   | ✅        | ✅         | gpt-4o, gpt-4o-mini, ...  |
-| Anthropic | ✅   | ✅        | ❌         | claude-3-5-sonnet, ...    |
-| Ollama    | ✅   | ✅        | ✅         | Local, free, no key needed|
+| Provider  | Chat | Stream | Embed | Image | Audio | Moderation | Multimodal | Notes                     |
+|-----------|------|--------|-------|-------|-------|------------|------------|---------------------------|
+| OpenAI    | ✅   | ✅     | ✅    | ✅    | ✅    | ✅         | ✅         | gpt-4o, dall-e-3, whisper |
+| Anthropic | ✅   | ✅     | ❌    | ❌    | ❌    | ❌         | ✅         | claude-3-5-sonnet         |
+| Ollama    | ✅   | ✅     | ✅    | ❌    | ❌    | ❌         | ❌         | Local, free               |
+| Google    | ✅   | ✅     | ❌    | ❌    | ❌    | ❌         | ✅         | gemini-2.0-flash          |
+| Mistral   | ✅   | ✅     | ❌    | ❌    | ❌    | ✅         | ❌         | mistral-large-latest      |
+| Groq      | ✅   | ✅     | ❌    | ❌    | ❌    | ❌         | ❌         | Ultra-fast inference      |
+| DeepSeek  | ✅   | ✅     | ❌    | ❌    | ❌    | ❌         | ❌         | deepseek-chat, reasoner   |
+| Perplexity| ✅   | ✅     | ❌    | ❌    | ❌    | ❌         | ❌         | sonar-pro, reasoning      |
+| ... and 8 more! (NVIDIA, HuggingFace, MiniMax, Moonshot, ZhiPu, Cohere, QianFan, OCI GenAI) |
 
 ---
 
@@ -62,6 +68,8 @@ spring.ai.anthropic.api-key=sk-ant-your-key-here
 ```bash
 mvn clean package -DskipTests
 ```
+
+> **Note on Vector Store (PGVector):** If you plan to use the built-in PGVector RAG capabilities, ensure you have a PostgreSQL database configured in `application.properties` (e.g., `spring.datasource.url=...`). By default, the application is configured to run without it via `@SpringBootApplication(exclude = DataSourceAutoConfiguration.class)`.
 
 ### 3. Run
 
@@ -186,6 +194,15 @@ curl -X POST http://localhost:8080/api/v1/embed \
 curl -X POST http://localhost:8080/api/v1/embed \
   -d '{"provider":"ollama","model":"nomic-embed-text","inputs":["Hello world"]}'
 ```
+
+---
+
+### Additional Multimodal & Tool Capabilities
+- **POST /api/v1/images/generate** — Generate images using OpenAI (DALL-E 3)
+- **POST /api/v1/audio/transcribe** — Transcribe audio using OpenAI (Whisper)
+- **POST /api/v1/audio/tts** — Text-to-Speech using OpenAI
+- **POST /api/v1/moderation** — Content moderation (OpenAI)
+- **Chat Memory & Tools** — Built-in `LlmChatMemoryService` and `LlmToolCallingService`
 
 ---
 
