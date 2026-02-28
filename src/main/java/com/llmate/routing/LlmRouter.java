@@ -59,12 +59,79 @@ public class LlmRouter {
         String provider = request.getProvider();
         String model = request.getModel();
 
+        // ── Smart Auto-Detection: Deduce provider from model name if not explicitly
+        // set ──
+        if (model != null && provider == null && !model.contains("/")) {
+            String lowerModel = model.toLowerCase();
+            if (lowerModel.contains("gpt") || lowerModel.contains("dall-e") || lowerModel.contains("tts")
+                    || lowerModel.contains("whisper") || lowerModel.contains("text-embedding")
+                    || lowerModel.contains("omni")) {
+                provider = "openai";
+            } else if (lowerModel.contains("claude")) {
+                provider = "anthropic";
+            } else if (lowerModel.contains("gemini")) {
+                provider = "googlegenai";
+            } else if (lowerModel.contains("mixtral") || lowerModel.contains("mistral")
+                    || lowerModel.contains("codestral")) {
+                provider = "mistral";
+            } else if (lowerModel.contains("deepseek")) {
+                provider = "deepseek";
+            } else if (lowerModel.contains("sonar")) {
+                provider = "perplexity";
+            } else if (lowerModel.contains("nemotron")) {
+                provider = "nvidia";
+            }
+        }
+
+        // ── Smart Auto-Detection: Deduce provider from model name if not explicitly
+        // set ──
+        if (model != null && provider == null && !model.contains("/")) {
+            String lowerModel = model.toLowerCase();
+            if (lowerModel.contains("gpt") || lowerModel.contains("dall-e") || lowerModel.contains("tts")
+                    || lowerModel.contains("whisper") || lowerModel.contains("text-embedding")
+                    || lowerModel.contains("omni")) {
+                provider = "openai";
+            } else if (lowerModel.contains("claude")) {
+                provider = "anthropic";
+            } else if (lowerModel.contains("gemini")) {
+                provider = "googlegenai";
+            } else if (lowerModel.contains("mixtral") || lowerModel.contains("mistral")
+                    || lowerModel.contains("codestral")) {
+                provider = "mistral";
+            } else if (lowerModel.contains("deepseek")) {
+                provider = "deepseek";
+            } else if (lowerModel.contains("sonar")) {
+                provider = "perplexity";
+            } else if (lowerModel.contains("nemotron")) {
+                provider = "nvidia";
+            }
+        }
+
         // ── Step 1: LiteLLM-style "provider/model" shorthand ──────
-        if (model != null && model.contains("/") && provider == null) {
-            String[] parts = model.split("/", 2);
-            provider = parts[0];
-            model = parts[1];
-            log.debug("Router [shorthand]: '{}' → provider={} model={}", request.getModel(), provider, model);
+        if (model != null && provider == null) {
+            if (model.contains("/")) {
+                String[] parts = model.split("/", 2);
+                provider = parts[0];
+                model = parts[1];
+                log.debug("Router [shorthand]: '{}' → provider={} model={}", request.getModel(), provider, model);
+            } else {
+                // E.g. `model: "googlegenai"` was passed, assume the user wants that provider's
+                // default model
+                Optional<LlmProviderAdapter> adapter = registry.find(model);
+                if (adapter.isPresent()) {
+                    provider = model;
+                    model = switch (provider) {
+                        case "openai" -> "gpt-4o-mini";
+                        case "anthropic" -> "claude-3-5-sonnet-20241022";
+                        case "googlegenai" -> "gemini-2.5-flash-lite";
+                        case "ollama" -> "llama3.2";
+                        case "mistral" -> "mistral-small-latest";
+                        default -> "default-model";
+                    };
+                    log.debug("Router [implicit provider]: '{}' → provider={} auto-model={}", request.getModel(),
+                            provider, model);
+                }
+            }
         }
 
         // ── Step 2: Named alias resolution ────────────────────────
