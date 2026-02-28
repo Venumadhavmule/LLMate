@@ -24,18 +24,18 @@ import java.util.Map;
  * LLMate REST API — every LLM operation in one controller.
  *
  * ┌─────────────────────────────────────────────────────────────────────┐
- * │  POST  /api/v1/chat               Blocking chat completion          │
- * │  POST  /api/v1/chat/stream        SSE streaming (text/event-stream) │
- * │  POST  /api/v1/chat/stream/json   SSE streaming with JSON chunks    │
- * │  POST  /api/v1/embed              Text → vector embeddings          │
- * │  GET   /api/v1/providers          List active providers             │
- * │  GET   /api/v1/models             Routing table (aliases + default) │
- * │  GET   /api/v1/health             Quick health summary              │
+ * │ POST /api/v1/chat Blocking chat completion │
+ * │ POST /api/v1/chat/stream SSE streaming (text/event-stream) │
+ * │ POST /api/v1/chat/stream/json SSE streaming with JSON chunks │
+ * │ POST /api/v1/embed Text → vector embeddings │
+ * │ GET /api/v1/providers List active providers │
+ * │ GET /api/v1/models Routing table (aliases + default) │
+ * │ GET /api/v1/health Quick health summary │
  * ├─────────────────────────────────────────────────────────────────────┤
- * │  Standard Spring Boot Actuator endpoints:                           │
- * │  GET   /actuator/health           Full health (incl. providers)     │
- * │  GET   /actuator/prometheus       Prometheus metrics                │
- * │  GET   /actuator/metrics          Spring metrics explorer           │
+ * │ Standard Spring Boot Actuator endpoints: │
+ * │ GET /actuator/health Full health (incl. providers) │
+ * │ GET /actuator/prometheus Prometheus metrics │
+ * │ GET /actuator/metrics Spring metrics explorer │
  * └─────────────────────────────────────────────────────────────────────┘
  */
 @RestController
@@ -44,20 +44,23 @@ public class LlmController {
 
     private static final Logger log = LoggerFactory.getLogger(LlmController.class);
 
-    private final LlmGateway          gateway;
-    private final ProviderRegistry    registry;
-    private final LlmateProperties    props;
+    private final LlmGateway gateway;
+    private final ProviderRegistry registry;
+    private final LlmateProperties props;
+    private final java.util.Optional<com.llmate.rag.LlmRagService> ragService;
 
     public LlmController(LlmGateway gateway,
-                         ProviderRegistry registry,
-                         LlmateProperties props) {
-        this.gateway  = gateway;
+            ProviderRegistry registry,
+            LlmateProperties props,
+            java.util.Optional<com.llmate.rag.LlmRagService> ragService) {
+        this.gateway = gateway;
         this.registry = registry;
-        this.props    = props;
+        this.props = props;
+        this.ragService = ragService;
     }
 
     // ══════════════════════════════════════════════════════════
-    // POST /api/v1/chat  —  Blocking chat completion
+    // POST /api/v1/chat — Blocking chat completion
     // ══════════════════════════════════════════════════════════
     /**
      * Synchronous (blocking) chat completion.
@@ -77,13 +80,13 @@ public class LlmController {
     @PostMapping("/chat")
     public ResponseEntity<ChatResponseDto> chat(@RequestBody ChatRequestDto body) {
         log.debug("POST /api/v1/chat  model={} messages={}", body.model(),
-            body.messages() != null ? body.messages().size() : 0);
+                body.messages() != null ? body.messages().size() : 0);
         LlmChatResponse response = gateway.chat(toRequest(body));
         return ResponseEntity.ok(ChatResponseDto.from(response));
     }
 
     // ══════════════════════════════════════════════════════════
-    // POST /api/v1/chat/stream  —  SSE plain-text streaming
+    // POST /api/v1/chat/stream — SSE plain-text streaming
     // ══════════════════════════════════════════════════════════
     /**
      * Server-Sent Events streaming — each event is a raw text token delta.
@@ -107,15 +110,16 @@ public class LlmController {
     public Flux<String> chatStream(@RequestBody ChatRequestDto body) {
         log.debug("POST /api/v1/chat/stream  model={}", body.model());
         return gateway.chatStream(toRequest(body))
-            .filter(chunk -> !chunk.finished() && !chunk.deltaContent().isEmpty())
-            .map(LlmStreamChunk::deltaContent);
+                .filter(chunk -> !chunk.finished() && !chunk.deltaContent().isEmpty())
+                .map(LlmStreamChunk::deltaContent);
     }
 
     // ══════════════════════════════════════════════════════════
-    // POST /api/v1/chat/stream/json  —  SSE JSON chunk streaming
+    // POST /api/v1/chat/stream/json — SSE JSON chunk streaming
     // ══════════════════════════════════════════════════════════
     /**
-     * Streaming with structured JSON per chunk — useful for JavaScript EventSource or clients
+     * Streaming with structured JSON per chunk — useful for JavaScript EventSource
+     * or clients
      * that need metadata (provider, model, done flag) alongside each token.
      *
      * <pre>
@@ -134,19 +138,19 @@ public class LlmController {
     public Flux<Map<String, Object>> chatStreamJson(@RequestBody ChatRequestDto body) {
         log.debug("POST /api/v1/chat/stream/json  model={}", body.model());
         return gateway.chatStream(toRequest(body))
-            .map(chunk -> {
-                Map<String, Object> event = new LinkedHashMap<>();
-                event.put("id",       chunk.id());
-                event.put("provider", chunk.provider());
-                event.put("model",    chunk.model());
-                event.put("delta",    chunk.deltaContent());
-                event.put("done",     chunk.finished());
-                return event;
-            });
+                .map(chunk -> {
+                    Map<String, Object> event = new LinkedHashMap<>();
+                    event.put("id", chunk.id());
+                    event.put("provider", chunk.provider());
+                    event.put("model", chunk.model());
+                    event.put("delta", chunk.deltaContent());
+                    event.put("done", chunk.finished());
+                    return event;
+                });
     }
 
     // ══════════════════════════════════════════════════════════
-    // POST /api/v1/embed  —  Text embeddings
+    // POST /api/v1/embed — Text embeddings
     // ══════════════════════════════════════════════════════════
     /**
      * Generate vector embeddings for one or more input strings.
@@ -167,18 +171,17 @@ public class LlmController {
     @PostMapping("/embed")
     public ResponseEntity<EmbeddingResponseDto> embed(@RequestBody EmbeddingRequestDto body) {
         log.debug("POST /api/v1/embed  provider={} model={} inputs={}",
-            body.provider(), body.model(), body.inputs() != null ? body.inputs().size() : 0);
+                body.provider(), body.model(), body.inputs() != null ? body.inputs().size() : 0);
         LlmEmbeddingRequest request = new LlmEmbeddingRequest(
-            body.provider(),
-            body.model(),
-            body.inputs() != null ? body.inputs() : List.of(),
-            body.tenantId()
-        );
+                body.provider(),
+                body.model(),
+                body.inputs() != null ? body.inputs() : List.of(),
+                body.tenantId());
         return ResponseEntity.ok(EmbeddingResponseDto.from(gateway.embed(request)));
     }
 
     // ══════════════════════════════════════════════════════════
-    // GET /api/v1/providers  —  List registered providers
+    // GET /api/v1/providers — List registered providers
     // ══════════════════════════════════════════════════════════
     /**
      * Returns all registered providers with their capabilities and availability.
@@ -197,16 +200,17 @@ public class LlmController {
     @GetMapping("/providers")
     public List<ProviderInfoDto> providers() {
         return registry.all().stream()
-            .map(ProviderInfoDto::from)
-            .sorted((a, b) -> a.providerId().compareTo(b.providerId()))
-            .toList();
+                .map(ProviderInfoDto::from)
+                .sorted((a, b) -> a.providerId().compareTo(b.providerId()))
+                .toList();
     }
 
     // ══════════════════════════════════════════════════════════
-    // GET /api/v1/models  —  Routing table
+    // GET /api/v1/models — Routing table
     // ══════════════════════════════════════════════════════════
     /**
-     * Returns the current routing table: aliases, default provider/model, fallbacks.
+     * Returns the current routing table: aliases, default provider/model,
+     * fallbacks.
      * Useful for debugging routing issues without reading application.properties.
      *
      * <pre>
@@ -218,14 +222,14 @@ public class LlmController {
         var routing = props.getRouting();
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("defaultProvider", routing.getDefaultProvider());
-        result.put("defaultModel",    routing.getDefaultModel());
-        result.put("aliases",         routing.getAliases());
-        result.put("fallbacks",       routing.getFallbacks());
+        result.put("defaultModel", routing.getDefaultModel());
+        result.put("aliases", routing.getAliases());
+        result.put("fallbacks", routing.getFallbacks());
         return result;
     }
 
     // ══════════════════════════════════════════════════════════
-    // GET /api/v1/health  —  Quick gateway health summary
+    // GET /api/v1/health — Quick gateway health summary
     // ══════════════════════════════════════════════════════════
     /**
      * Lightweight health check — returns provider availability at a glance.
@@ -246,103 +250,234 @@ public class LlmController {
      * }
      * </pre>
      *
-     * For full Spring Boot health (including disk, DB, etc.) use /actuator/health instead.
+     * For full Spring Boot health (including disk, DB, etc.) use /actuator/health
+     * instead.
      */
     @GetMapping("/health")
     public ResponseEntity<Map<String, Object>> health() {
         long available = registry.availableCount();
-        long total     = registry.size();
+        long total = registry.size();
 
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("status",             available > 0 ? "UP" : "DOWN");
-        body.put("application",        "LLMate");
+        body.put("status", available > 0 ? "UP" : "DOWN");
+        body.put("application", "LLMate");
         body.put("availableProviders", available);
-        body.put("totalProviders",     total);
+        body.put("totalProviders", total);
         body.put("providers", registry.all().stream()
-            .map(a -> Map.of(
-                "id",          a.providerId(),
-                "name",        a.displayName(),
-                "available",   a.isAvailable(),
-                "capabilities", a.capabilities().stream().map(Enum::name).sorted().toList()))
-            .toList());
+                .map(a -> Map.of(
+                        "id", a.providerId(),
+                        "name", a.displayName(),
+                        "available", a.isAvailable(),
+                        "capabilities", a.capabilities().stream().map(Enum::name).sorted().toList()))
+                .toList());
 
         int status = available > 0 ? 200 : 503;
         return ResponseEntity.status(status).body(body);
     }
 
-    // ══════════════════════════════════════════════════════════
-    // Error Handlers
-    // ══════════════════════════════════════════════════════════
+    // ==============================================================
+    // POST /api/v1/images/generate — Image generation
+    // ==============================================================
 
-    @ExceptionHandler(LlmNoProviderFoundException.class)
-    public ResponseEntity<ErrorDto> handleNoProvider(LlmNoProviderFoundException ex) {
-        log.warn("No provider found: {}", ex.getMessage());
-        return ResponseEntity.status(400).body(ErrorDto.of(
-            "NoProviderFound",
-            ex.getMessage(),
-            "Check llmate.providers.*.enabled and llmate.routing.aliases in application.properties"
-        ));
+    @PostMapping("/images/generate")
+    public ResponseEntity<?> generateImage(@RequestBody ImageRequestDto body) {
+        log.info(">> POST /api/v1/images/generate provider={} prompt={}",
+                body.getProvider(),
+                body.getPrompt() != null ? body.getPrompt().substring(0, Math.min(50, body.getPrompt().length()))
+                        : "null");
+
+        if (body.getPrompt() == null || body.getPrompt().isBlank()) {
+            return ResponseEntity.badRequest().body(ErrorDto.of("InvalidRequest", "prompt is required"));
+        }
+
+        try {
+            LlmImageRequest request = new LlmImageRequest(
+                    body.getProvider(), body.getPrompt(), body.getModel(),
+                    body.getN() != null ? body.getN() : 1,
+                    body.getSize() != null ? body.getSize() : "1024x1024",
+                    body.getQuality() != null ? body.getQuality() : "standard",
+                    body.getStyle() != null ? body.getStyle() : "vivid",
+                    body.getOptions() != null ? body.getOptions() : Map.of());
+
+            LlmImageResponse response = gateway.generateImage(request);
+
+            List<ImageResponseDto.ImageData> data = response.images().stream()
+                    .map(img -> new ImageResponseDto.ImageData(img.url(), img.b64Json(), img.revisedPrompt()))
+                    .toList();
+
+            return ResponseEntity.ok(new ImageResponseDto(
+                    response.provider(), response.model(), data,
+                    response.createdAt() != null ? response.createdAt().toEpochMilli() : System.currentTimeMillis()));
+        } catch (UnsupportedOperationException ex) {
+            return ResponseEntity.status(400).body(ErrorDto.of("UnsupportedCapability", ex.getMessage()));
+        }
     }
 
-    @ExceptionHandler(LlmAuthException.class)
-    public ResponseEntity<ErrorDto> handleAuth(LlmAuthException ex) {
-        log.error("Auth error: {}", ex.getMessage());
-        return ResponseEntity.status(401).body(ErrorDto.of(
-            "AuthenticationFailed",
-            ex.getMessage(),
-            "Check your API key: spring.ai." + ex.getProvider() + ".api-key in application.properties"
-        ));
+    // ==============================================================
+    // POST /api/v1/audio/tts — Text-to-speech
+    // ==============================================================
+
+    @PostMapping("/audio/tts")
+    public ResponseEntity<?> textToSpeech(@RequestBody TtsRequestDto body) {
+        log.info(">> POST /api/v1/audio/tts provider={} voice={}",
+                body.getProvider(), body.getVoice());
+
+        if (body.getInput() == null || body.getInput().isBlank()) {
+            return ResponseEntity.badRequest().body(ErrorDto.of("InvalidRequest", "input text is required"));
+        }
+
+        try {
+            LlmTtsRequest request = new LlmTtsRequest(
+                    body.getProvider(),
+                    body.getModel() != null ? body.getModel() : "tts-1",
+                    body.getInput(),
+                    body.getVoice() != null ? body.getVoice() : "alloy",
+                    body.getSpeed() != null ? body.getSpeed() : 1.0f,
+                    body.getResponseFormat() != null ? body.getResponseFormat() : "mp3");
+
+            LlmTtsResponse response = gateway.textToSpeech(request);
+
+            String mediaType = switch (response.format()) {
+                case "wav" -> "audio/wav";
+                case "opus" -> "audio/opus";
+                case "aac" -> "audio/aac";
+                case "flac" -> "audio/flac";
+                default -> "audio/mpeg";
+            };
+
+            return ResponseEntity.ok()
+                    .contentType(MediaType.parseMediaType(mediaType))
+                    .body(response.audio());
+        } catch (UnsupportedOperationException ex) {
+            return ResponseEntity.status(400).body(ErrorDto.of("UnsupportedCapability", ex.getMessage()));
+        }
     }
 
-    @ExceptionHandler(LlmRateLimitException.class)
-    public ResponseEntity<ErrorDto> handleRateLimit(LlmRateLimitException ex) {
-        log.warn("Rate limit: {}", ex.getMessage());
-        return ResponseEntity.status(429).body(ErrorDto.of(
-            "RateLimitExceeded",
-            ex.getMessage(),
-            "The provider returned HTTP 429. Retry after a short delay, or route to a different provider."
-        ));
+    // ==============================================================
+    // POST /api/v1/moderation — Content moderation
+    // ==============================================================
+
+    @PostMapping("/moderation")
+    public ResponseEntity<?> moderate(@RequestBody ModerationRequestDto body) {
+        log.info(">> POST /api/v1/moderation provider={}", body.getProvider());
+
+        if (body.getInput() == null || body.getInput().isBlank()) {
+            return ResponseEntity.badRequest().body(ErrorDto.of("InvalidRequest", "input text is required"));
+        }
+
+        try {
+            LlmModerationRequest request = new LlmModerationRequest(
+                    body.getProvider(), body.getModel(), body.getInput());
+
+            LlmModerationResponse response = gateway.moderate(request);
+
+            return ResponseEntity.ok(new ModerationResponseDto(
+                    response.provider(), response.model(), response.flagged(),
+                    response.categories(), response.scores()));
+        } catch (UnsupportedOperationException ex) {
+            return ResponseEntity.status(400).body(ErrorDto.of("UnsupportedCapability", ex.getMessage()));
+        }
     }
 
-    @ExceptionHandler(LlmException.class)
-    public ResponseEntity<ErrorDto> handleLlmException(LlmException ex) {
-        log.error("LLM error: {}", ex.getMessage());
-        return ResponseEntity.status(502).body(ErrorDto.of(
-            ex.getClass().getSimpleName(),
-            ex.getMessage(),
-            "The upstream LLM provider returned an error. Check provider status and model name."
-        ));
+    // ==============================================================
+    // POST /api/v1/rag/ingest — Document ingestion for RAG
+    // ==============================================================
+
+    @PostMapping("/rag/ingest")
+    public ResponseEntity<?> ragIngest(@RequestBody Map<String, String> body) {
+        log.info(">> POST /api/v1/rag/ingest");
+
+        String documentId = body.getOrDefault("documentId", java.util.UUID.randomUUID().toString());
+        String title = body.getOrDefault("title", "Untitled");
+        String content = body.get("content");
+
+        if (content == null || content.isBlank()) {
+            return ResponseEntity.badRequest().body(ErrorDto.of("InvalidRequest", "content is required"));
+        }
+
+        if (ragService.isEmpty()) {
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("message", "RAG service not enabled. Set llmate.rag.enabled=true in application.properties.");
+            return ResponseEntity.status(503).body(result);
+        }
+
+        int chunks = ragService.get().ingest(documentId, title, content);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("documentId", documentId);
+        result.put("title", title);
+        result.put("chunks", chunks);
+        result.put("message", "Document ingested successfully");
+        return ResponseEntity.ok(result);
     }
 
-    @ExceptionHandler(Exception.class)
-    public ResponseEntity<ErrorDto> handleGeneric(Exception ex) {
-        log.error("Unexpected error: {}", ex.getMessage(), ex);
-        return ResponseEntity.status(500).body(ErrorDto.of(
-            "InternalError",
-            ex.getMessage() != null ? ex.getMessage() : "An unexpected error occurred"
-        ));
+    // ==============================================================
+    // POST /api/v1/rag/query — RAG-augmented query
+    // ==============================================================
+
+    @PostMapping("/rag/query")
+    public ResponseEntity<?> ragQuery(@RequestBody Map<String, String> body) {
+        log.info(">> POST /api/v1/rag/query");
+
+        String query = body.get("query");
+        if (query == null || query.isBlank()) {
+            return ResponseEntity.badRequest().body(ErrorDto.of("InvalidRequest", "query is required"));
+        }
+
+        if (ragService.isEmpty()) {
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("message", "RAG service not enabled. Set llmate.rag.enabled=true in application.properties.");
+            return ResponseEntity.status(503).body(result);
+        }
+
+        String augmentedPrompt = ragService.get().buildAugmentedPrompt(query);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("augmentedPrompt", augmentedPrompt);
+        result.put("documentsSearched", ragService.get().listDocuments().size());
+        result.put("chunksSearched", ragService.get().chunkCount());
+        return ResponseEntity.ok(result);
     }
 
-    // ══════════════════════════════════════════════════════════
-    // Private Helpers
-    // ══════════════════════════════════════════════════════════
+    // ==============================================================
+    // GET /api/v1/memory/stats — Chat memory statistics
+    // ==============================================================
+
+    @GetMapping("/memory/stats")
+    public ResponseEntity<?> memoryStats() {
+        return ResponseEntity.ok(gateway.memory().stats());
+    }
+
+    // ==============================================================
+    // DELETE /api/v1/memory/{sessionId} — Clear session memory
+    // ==============================================================
+
+    @DeleteMapping("/memory/{sessionId}")
+    public ResponseEntity<?> memoryClear(@PathVariable String sessionId) {
+        gateway.memory().clearSession(sessionId);
+        Map<String, String> result = new LinkedHashMap<>();
+        result.put("message", "Session '" + sessionId + "' cleared");
+        return ResponseEntity.ok(result);
+    }
+
+    // ==============================================================
+    // Exception Handlers
+    // ==============================================================
 
     private LlmChatRequest toRequest(ChatRequestDto body) {
         List<LlmMessage> messages = body.messages() != null
-            ? body.messages().stream().map(ChatMessageDto::toModel).toList()
-            : List.of();
+                ? body.messages().stream().map(ChatMessageDto::toModel).toList()
+                : List.of();
 
         if (messages.isEmpty()) {
             throw new IllegalArgumentException("Request must include at least one message");
         }
 
         return LlmChatRequest.builder()
-            .provider(body.provider())
-            .model(body.model())
-            .messages(messages)
-            .temperature(body.temperature() != null ? body.temperature() : 0.7)
-            .maxTokens(body.maxTokens()     != null ? body.maxTokens()    : 1000)
-            .tenantId(body.tenantId())
-            .build();
+                .provider(body.provider())
+                .model(body.model())
+                .messages(messages)
+                .temperature(body.temperature() != null ? body.temperature() : 0.7)
+                .maxTokens(body.maxTokens() != null ? body.maxTokens() : 1000)
+                .tenantId(body.tenantId())
+                .build();
     }
 }
