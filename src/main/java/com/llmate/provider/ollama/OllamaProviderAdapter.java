@@ -94,7 +94,7 @@ public class OllamaProviderAdapter implements LlmProviderAdapter {
 
     @Override
     public LlmChatResponse chat(LlmChatRequest request) {
-        log.debug("Ollama > chat model={} messages={}", request.model(), request.messages().size());
+        log.debug("Ollama > chat model={} messages={}", request.getModel(), request.getMessages().size());
         try {
             ChatResponse response = chatModel.call(buildPrompt(request));
             return mapResponse(request, response);
@@ -107,7 +107,7 @@ public class OllamaProviderAdapter implements LlmProviderAdapter {
 
     @Override
     public Flux<LlmStreamChunk> chatStream(LlmChatRequest request) {
-        log.debug("Ollama > stream model={}", request.model());
+        log.debug("Ollama > stream model={}", request.getModel());
         String streamId = UUID.randomUUID().toString();
 
         return chatModel.stream(buildPrompt(request))
@@ -119,10 +119,11 @@ public class OllamaProviderAdapter implements LlmProviderAdapter {
                         if (delta == null)
                             delta = "";
                         if (chunk.getResult().getMetadata() != null) {
-                            done = "stop".equalsIgnoreCase(chunk.getResult().getMetadata().getFinishReason());
+                            String reason = chunk.getResult().getMetadata().getFinishReason();
+                            done = "stop".equalsIgnoreCase(reason);
                         }
                     }
-                    return new LlmStreamChunk(streamId, "ollama", request.model(), delta, done, null);
+                    return new LlmStreamChunk(streamId, "ollama", request.getModel(), delta, done, null);
                 })
                 .onErrorMap(ex -> new LlmProviderException("ollama", ex.getMessage(), ex));
     }
@@ -131,11 +132,12 @@ public class OllamaProviderAdapter implements LlmProviderAdapter {
 
     @Override
     public LlmEmbeddingResponse embed(LlmEmbeddingRequest request) {
-        String model = request.model() != null ? request.model() : "nomic-embed-text";
-        log.debug("Ollama > embed model={} inputs={}", model, request.inputs().size());
+        String model = request.getModel() != null ? request.getModel() : "nomic-embed-text";
+        log.debug("Ollama > embed model={} inputs={}", model, request.getInputs().size());
         try {
-            OllamaOptions opts = OllamaOptions.builder().model(model).build();
-            var response = embeddingModel.call(new EmbeddingRequest(request.inputs(), opts));
+            EmbeddingRequest req = new EmbeddingRequest(request.getInputs(),
+                    OllamaOptions.builder().model(request.getModel()).build());
+            var response = embeddingModel.call(req);
 
             List<float[]> vectors = response.getResults().stream()
                     .map(r -> {
@@ -175,16 +177,17 @@ public class OllamaProviderAdapter implements LlmProviderAdapter {
 
     private Prompt buildPrompt(LlmChatRequest req) {
         List<Message> msgs = new ArrayList<>();
-        for (LlmMessage m : req.messages()) {
-            msgs.add(switch (m.role()) {
-                case SYSTEM -> new SystemMessage(m.content());
-                case ASSISTANT -> new AssistantMessage(m.content());
-                default -> new UserMessage(m.content());
+        for (LlmMessage m : req.getMessages()) {
+            msgs.add(switch (m.getRole()) {
+                case SYSTEM -> new SystemMessage(m.getContent());
+                case ASSISTANT -> new AssistantMessage(m.getContent());
+                default -> new UserMessage(m.getContent());
             });
         }
-        OllamaOptions.Builder opts = OllamaOptions.builder().model(req.model());
-        if (req.temperature() != null)
-            opts.temperature((double) req.temperature().floatValue());
+        OllamaOptions.Builder opts = OllamaOptions.builder()
+                .model(req.getModel());
+        if (req.getTemperature() != null)
+            opts.temperature(req.getTemperature());
         return new Prompt(msgs, opts.build());
     }
 
@@ -200,8 +203,15 @@ public class OllamaProviderAdapter implements LlmProviderAdapter {
                 finishReason = spring.getResult().getMetadata().getFinishReason();
             }
         }
-        return new LlmChatResponse(UUID.randomUUID().toString(), "ollama", req.model(),
+        LlmUsage usage = LlmUsage.empty();
+        if (spring.getMetadata() != null && spring.getMetadata().getUsage() != null) {
+            var u = spring.getMetadata().getUsage();
+            int p = u.getPromptTokens() != null ? u.getPromptTokens().intValue() : 0;
+            int c = u.getCompletionTokens() != null ? u.getCompletionTokens().intValue() : 0;
+            usage = LlmUsage.of(p, c);
+        }
+        return new LlmChatResponse(UUID.randomUUID().toString(), "ollama", req.getModel(),
                 List.of(new LlmChoice(0, LlmMessage.assistant(content), finishReason)),
-                LlmUsage.empty(), Instant.now());
+                usage, Instant.now());
     }
 }

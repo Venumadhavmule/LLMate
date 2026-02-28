@@ -1,23 +1,27 @@
 package com.llmate.model;
 
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
 import java.util.List;
 
-/**
- * Response containing float vector embeddings for each input string.
- */
-public record LlmEmbeddingResponse(
-        String provider,
-        String model,
-        List<float[]> embeddings,
-        LlmUsage usage
-) {
-    /** Dimension size of the embedding vectors. */
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class LlmEmbeddingResponse {
+    private String provider;
+    private String model;
+    private List<float[]> embeddings;
+    private LlmUsage usage;
+
     public int dimensions() {
-        return embeddings.isEmpty() ? 0 : embeddings.get(0).length;
+        return (embeddings == null || embeddings.isEmpty()) ? 0 : embeddings.get(0).length;
     }
 
-    /** First (and typically only) embedding vector. */
     public float[] firstEmbedding() {
-        return embeddings.isEmpty() ? new float[0] : embeddings.get(0);
+        return (embeddings == null || embeddings.isEmpty()) ? new float[0] : embeddings.get(0);
     }
 }

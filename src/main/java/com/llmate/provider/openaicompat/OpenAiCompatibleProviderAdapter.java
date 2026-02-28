@@ -3,6 +3,7 @@ package com.llmate.provider.openaicompat;
 import com.llmate.exception.LlmAuthException;
 import com.llmate.exception.LlmProviderException;
 import com.llmate.exception.LlmRateLimitException;
+import com.llmate.exception.LlmException;
 import com.llmate.model.*;
 import com.llmate.provider.LlmProviderAdapter;
 import org.slf4j.Logger;
@@ -59,11 +60,11 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
 
   @Override
   public LlmChatResponse chat(LlmChatRequest request) {
-    log.debug("{} > chat model={} messages={}", providerId(), request.model(), request.messages().size());
+    log.debug("{} > chat model={} messages={}", providerId(), request.getModel(), request.getMessages().size());
     try {
       ChatResponse response = chatModel.call(buildPrompt(request));
       LlmChatResponse result = mapResponse(request, response);
-      log.debug("{} [OK] chat tokens={}", providerId(), result.usage().totalTokens());
+      log.debug("{} [OK] chat tokens={}", providerId(), result.getUsage().getTotalTokens());
       return result;
     } catch (Exception ex) {
       throw mapException(ex);
@@ -72,7 +73,7 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
 
   @Override
   public Flux<LlmStreamChunk> chatStream(LlmChatRequest request) {
-    log.debug("{} > stream model={}", providerId(), request.model());
+    log.debug("{} > stream model={}", providerId(), request.getModel());
     String streamId = UUID.randomUUID().toString();
 
     return chatModel.stream(buildPrompt(request))
@@ -87,7 +88,7 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
               done = "stop".equalsIgnoreCase(chunk.getResult().getMetadata().getFinishReason());
             }
           }
-          return new LlmStreamChunk(streamId, providerId(), request.model(), delta, done, null);
+          return new LlmStreamChunk(streamId, providerId(), request.getModel(), delta, done, null);
         })
         .onErrorMap(this::mapException);
   }
@@ -96,18 +97,18 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
 
   protected Prompt buildPrompt(LlmChatRequest req) {
     List<Message> msgs = new ArrayList<>();
-    for (LlmMessage m : req.messages()) {
-      msgs.add(switch (m.role()) {
-        case SYSTEM -> new SystemMessage(m.content());
-        case ASSISTANT -> new AssistantMessage(m.content());
-        default -> new UserMessage(m.content());
+    for (LlmMessage m : req.getMessages()) {
+      msgs.add(switch (m.getRole()) {
+        case SYSTEM -> new SystemMessage(m.getContent());
+        case ASSISTANT -> new AssistantMessage(m.getContent());
+        default -> new UserMessage(m.getContent());
       });
     }
-    OpenAiChatOptions.Builder opts = OpenAiChatOptions.builder().model(req.model());
-    if (req.temperature() != null)
-      opts.temperature((double) req.temperature());
-    if (req.maxTokens() != null)
-      opts.maxTokens(req.maxTokens());
+    OpenAiChatOptions.Builder opts = OpenAiChatOptions.builder().model(req.getModel());
+    if (req.getTemperature() != null)
+      opts.temperature((double) req.getTemperature());
+    if (req.getMaxTokens() != null)
+      opts.maxTokens(req.getMaxTokens());
     return new Prompt(msgs, opts.build());
   }
 
@@ -130,18 +131,18 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
       int c = u.getCompletionTokens() != null ? u.getCompletionTokens().intValue() : 0;
       usage = LlmUsage.of(p, c);
     }
-    return new LlmChatResponse(UUID.randomUUID().toString(), providerId(), req.model(),
+    return new LlmChatResponse(UUID.randomUUID().toString(), providerId(), req.getModel(),
         List.of(new LlmChoice(0, LlmMessage.assistant(content), finishReason)),
         usage, Instant.now());
   }
 
-  protected LlmProviderException mapException(Throwable ex) {
+  protected LlmException mapException(Throwable ex) {
     String msg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
     if (msg.contains("401") || msg.contains("Unauthorized") || msg.contains("invalid_api_key")) {
-      return new LlmAuthException(providerId());
+      return new LlmAuthException("[" + providerId() + "] Authentication failed: " + msg, ex);
     }
     if (msg.contains("429") || msg.contains("rate_limit") || msg.contains("quota")) {
-      return new LlmRateLimitException(providerId(), msg);
+      return new LlmRateLimitException("[" + providerId() + "] Rate limit exceeded: " + msg, ex);
     }
     return new LlmProviderException(providerId(), msg, ex);
   }

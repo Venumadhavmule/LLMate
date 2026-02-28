@@ -1,31 +1,30 @@
 package com.llmate.model;
 
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
 import java.time.Instant;
 import java.util.List;
 
-/**
- * Response from an image generation request.
- *
- * @param provider  provider that generated the images
- * @param model     model used
- * @param images    list of generated images
- * @param createdAt timestamp
- */
-public record LlmImageResponse(
-    String provider,
-    String model,
-    List<GeneratedImage> images,
-    Instant createdAt) {
-  /**
-   * A single generated image.
-   *
-   * @param url           URL to the generated image (if available)
-   * @param b64Json       base64-encoded image data (if available)
-   * @param revisedPrompt the revised prompt used (DALL-E 3 rewrites prompts)
-   */
-  public record GeneratedImage(
-      String url,
-      String b64Json,
-      String revisedPrompt) {
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class LlmImageResponse {
+  private String provider;
+  private String model;
+  private List<GeneratedImage> images;
+  private Instant createdAt;
+
+  @Data
+  @Builder
+  @NoArgsConstructor
+  @AllArgsConstructor
+  public static class GeneratedImage {
+    private String url;
+    private String b64Json;
+    private String revisedPrompt;
   }
 }

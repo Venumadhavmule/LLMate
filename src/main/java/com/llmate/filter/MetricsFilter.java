@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit;
  * All metrics are tagged with provider, model, and tenant.
  *
  * <h3>Metrics produced (all queryable at /actuator/prometheus):</h3>
+ * 
  * <pre>
  *   llmate_chat_requests_total        [provider, model, tenant, outcome]
  *   llmate_chat_latency_seconds       [provider, model]         histogram
@@ -23,6 +24,7 @@ import java.util.concurrent.TimeUnit;
  * </pre>
  *
  * <h3>Grafana query examples:</h3>
+ * 
  * <pre>
  *   # Request rate by provider
  *   rate(llmate_chat_requests_total[5m])
@@ -44,49 +46,48 @@ public class MetricsFilter implements LlmRequestFilter {
     }
 
     @Override
-    public int order() { return 10; }
+    public int order() {
+        return 10;
+    }
 
     @Override
     public LlmChatRequest preProcess(LlmChatRequest request) {
         meter.counter("llmate.chat.requests.total",
-            "provider", safe(request.provider()),
-            "model",    safe(request.model()),
-            "tenant",   safe(request.tenantId()),
-            "outcome",  "initiated"
-        ).increment();
+                "provider", safe(request.getProvider()),
+                "model", safe(request.getModel()),
+                "tenant", safe(request.getTenantId()),
+                "outcome", "initiated").increment();
         return request;
     }
 
     @Override
     public LlmChatResponse postProcess(LlmChatRequest request,
-                                       LlmChatResponse response,
-                                       long durationMs) {
+            LlmChatResponse response,
+            long durationMs) {
         Tags tags = Tags.of(
-            "provider", response.provider(),
-            "model",    response.model(),
-            "tenant",   safe(request.tenantId())
-        );
+                "provider", response.getProvider(),
+                "model", response.getModel(),
+                "tenant", safe(request.getTenantId()));
 
         // Latency histogram
         Timer.builder("llmate.chat.latency")
-            .description("LLM chat completion latency")
-            .tags(tags)
-            .register(meter)
-            .record(durationMs, TimeUnit.MILLISECONDS);
+                .description("LLM chat completion latency")
+                .tags(tags)
+                .register(meter)
+                .record(durationMs, TimeUnit.MILLISECONDS);
 
         // Token counters
-        if (response.usage() != null) {
-            meter.counter("llmate.tokens.prompt",     tags).increment(response.usage().promptTokens());
-            meter.counter("llmate.tokens.completion", tags).increment(response.usage().completionTokens());
+        if (response.getUsage() != null) {
+            meter.counter("llmate.tokens.prompt", tags).increment(response.getUsage().getPromptTokens());
+            meter.counter("llmate.tokens.completion", tags).increment(response.getUsage().getCompletionTokens());
         }
 
         // Success counter
         meter.counter("llmate.chat.requests.total",
-            "provider", response.provider(),
-            "model",    response.model(),
-            "tenant",   safe(request.tenantId()),
-            "outcome",  "success"
-        ).increment();
+                "provider", response.getProvider(),
+                "model", response.getModel(),
+                "tenant", safe(request.getTenantId()),
+                "outcome", "success").increment();
 
         return response;
     }
@@ -94,20 +95,21 @@ public class MetricsFilter implements LlmRequestFilter {
     @Override
     public void onError(LlmChatRequest request, Exception ex, long durationMs) {
         meter.counter("llmate.errors.total",
-            "provider", safe(request.provider()),
-            "model",    safe(request.model()),
-            "tenant",   safe(request.tenantId()),
-            "error",    ex.getClass().getSimpleName()
-        ).increment();
+                "provider", safe(request.getProvider()),
+                "model", safe(request.getModel()),
+                "tenant", safe(request.getTenantId()),
+                "error", ex.getClass().getSimpleName()).increment();
 
         // Also record latency for errors (useful for timeout detection)
         Timer.builder("llmate.chat.latency")
-            .description("LLM chat completion latency")
-            .tags("provider", safe(request.provider()), "model", safe(request.model()),
-                  "tenant", safe(request.tenantId()))
-            .register(meter)
-            .record(durationMs, TimeUnit.MILLISECONDS);
+                .description("LLM chat completion latency")
+                .tags("provider", safe(request.getProvider()), "model", safe(request.getModel()),
+                        "tenant", safe(request.getTenantId()))
+                .register(meter)
+                .record(durationMs, TimeUnit.MILLISECONDS);
     }
 
-    private String safe(String s) { return s != null ? s : "unknown"; }
+    private String safe(String s) {
+        return s != null ? s : "unknown";
+    }
 }

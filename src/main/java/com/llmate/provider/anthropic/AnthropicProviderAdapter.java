@@ -3,6 +3,7 @@ package com.llmate.provider.anthropic;
 import com.llmate.exception.LlmAuthException;
 import com.llmate.exception.LlmProviderException;
 import com.llmate.exception.LlmRateLimitException;
+import com.llmate.exception.LlmException;
 import com.llmate.model.*;
 import com.llmate.provider.LlmProviderAdapter;
 import org.slf4j.Logger;
@@ -86,11 +87,11 @@ public class AnthropicProviderAdapter implements LlmProviderAdapter {
 
     @Override
     public LlmChatResponse chat(LlmChatRequest request) {
-        log.debug("Anthropic > chat model={} messages={}", request.model(), request.messages().size());
+        log.debug("Anthropic > chat model={} messages={}", request.getModel(), request.getMessages().size());
         try {
             ChatResponse response = chatModel.call(buildPrompt(request));
             LlmChatResponse result = mapResponse(request, response);
-            log.debug("Anthropic [OK] chat tokens={}", result.usage().totalTokens());
+            log.debug("Anthropic [OK] chat tokens={}", result.getUsage().getTotalTokens());
             return result;
         } catch (Exception ex) {
             throw mapException(ex);
@@ -99,7 +100,7 @@ public class AnthropicProviderAdapter implements LlmProviderAdapter {
 
     @Override
     public Flux<LlmStreamChunk> chatStream(LlmChatRequest request) {
-        log.debug("Anthropic > stream model={}", request.model());
+        log.debug("Anthropic > stream model={}", request.getModel());
         String streamId = UUID.randomUUID().toString();
 
         return chatModel.stream(buildPrompt(request))
@@ -115,7 +116,7 @@ public class AnthropicProviderAdapter implements LlmProviderAdapter {
                             done = "end_turn".equalsIgnoreCase(reason) || "stop".equalsIgnoreCase(reason);
                         }
                     }
-                    return new LlmStreamChunk(streamId, "anthropic", request.model(), delta, done, null);
+                    return new LlmStreamChunk(streamId, "anthropic", request.getModel(), delta, done, null);
                 })
                 .onErrorMap(this::mapException);
     }
@@ -124,20 +125,20 @@ public class AnthropicProviderAdapter implements LlmProviderAdapter {
 
     private Prompt buildPrompt(LlmChatRequest req) {
         List<Message> msgs = new ArrayList<>();
-        for (LlmMessage m : req.messages()) {
-            msgs.add(switch (m.role()) {
-                case SYSTEM -> new SystemMessage(m.content());
-                case ASSISTANT -> new AssistantMessage(m.content());
-                default -> new UserMessage(m.content());
+        for (LlmMessage m : req.getMessages()) {
+            msgs.add(switch (m.getRole()) {
+                case SYSTEM -> new SystemMessage(m.getContent());
+                case ASSISTANT -> new AssistantMessage(m.getContent());
+                default -> new UserMessage(m.getContent());
             });
         }
         // Anthropic always requires max_tokens to be explicitly set
-        int maxTokens = req.maxTokens() != null ? req.maxTokens() : 4096;
+        int maxTokens = req.getMaxTokens() != null ? req.getMaxTokens() : 4096;
         AnthropicChatOptions.Builder opts = AnthropicChatOptions.builder()
-                .model(req.model())
+                .model(req.getModel())
                 .maxTokens(maxTokens);
-        if (req.temperature() != null)
-            opts.temperature((double) req.temperature().floatValue());
+        if (req.getTemperature() != null)
+            opts.temperature((double) req.getTemperature().floatValue());
         return new Prompt(msgs, opts.build());
     }
 
@@ -160,18 +161,18 @@ public class AnthropicProviderAdapter implements LlmProviderAdapter {
             int c = u.getCompletionTokens() != null ? u.getTotalTokens().intValue() : 0;
             usage = LlmUsage.of(p, c);
         }
-        return new LlmChatResponse(UUID.randomUUID().toString(), "anthropic", req.model(),
+        return new LlmChatResponse(UUID.randomUUID().toString(), "anthropic", req.getModel(),
                 List.of(new LlmChoice(0, LlmMessage.assistant(content), finishReason)),
                 usage, Instant.now());
     }
 
-    private LlmProviderException mapException(Throwable ex) {
+    private LlmException mapException(Throwable ex) {
         String msg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
         if (msg.contains("401") || msg.contains("authentication_error")) {
-            return new LlmAuthException("anthropic");
+            return new LlmAuthException("[anthropic] Authentication failed: " + msg, ex);
         }
         if (msg.contains("429") || msg.contains("rate_limit") || msg.contains("overloaded")) {
-            return new LlmRateLimitException("anthropic", msg);
+            return new LlmRateLimitException("[anthropic] Rate limit exceeded: " + msg, ex);
         }
         return new LlmProviderException("anthropic", msg, ex);
     }

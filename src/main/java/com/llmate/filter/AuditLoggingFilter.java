@@ -11,7 +11,9 @@ import org.springframework.stereotype.Component;
  * Adds LLM context to the MDC (Mapped Diagnostic Context) and logs
  * every request and response in a structured format.
  *
- * <p>MDC keys populated (available in all log appenders):
+ * <p>
+ * MDC keys populated (available in all log appenders):
+ * 
  * <pre>
  *   llm.provider  — resolved provider (e.g. "openai")
  *   llm.model     — resolved model    (e.g. "gpt-4o-mini")
@@ -19,7 +21,8 @@ import org.springframework.stereotype.Component;
  *   llm.requestId — UUID for correlating request ↔ response logs
  * </pre>
  *
- * <p>Works out-of-the-box with Logback, Log4j2, and structured JSON logging.
+ * <p>
+ * Works out-of-the-box with Logback, Log4j2, and structured JSON logging.
  */
 @Component
 public class AuditLoggingFilter implements LlmRequestFilter {
@@ -27,34 +30,37 @@ public class AuditLoggingFilter implements LlmRequestFilter {
     private static final Logger log = LoggerFactory.getLogger(AuditLoggingFilter.class);
 
     @Override
-    public int order() { return 5; }
+    public int order() {
+        return 5;
+    }
 
     @Override
     public LlmChatRequest preProcess(LlmChatRequest request) {
         // Populate MDC for all downstream log statements
-        MDC.put("llm.provider", safe(request.provider()));
-        MDC.put("llm.model",    safe(request.model()));
-        if (request.tenantId() != null) MDC.put("llm.tenant", request.tenantId());
+        MDC.put("llm.provider", safe(request.getProvider()));
+        MDC.put("llm.model", safe(request.getModel()));
+        if (request.getTenantId() != null)
+            MDC.put("llm.tenant", request.getTenantId());
 
         log.info("LLMate ▶ Request  | provider={} model={} messages={} tenant={}",
-            safe(request.provider()),
-            safe(request.model()),
-            request.messages().size(),
-            safe(request.tenantId()));
+                safe(request.getProvider()),
+                safe(request.getModel()),
+                request.getMessages().size(),
+                safe(request.getTenantId()));
 
         return request;
     }
 
     @Override
     public LlmChatResponse postProcess(LlmChatRequest request,
-                                       LlmChatResponse response,
-                                       long durationMs) {
+            LlmChatResponse response,
+            long durationMs) {
         log.info("LLMate ✓ Response | provider={} model={} tokens={} duration={}ms finishReason={}",
-            response.provider(),
-            response.model(),
-            response.usage() != null ? response.usage().totalTokens() : "N/A",
-            durationMs,
-            response.finishReason() != null ? response.finishReason() : "N/A");
+                response.getProvider(),
+                response.getModel(),
+                response.getUsage() != null ? response.getUsage().getTotalTokens() : "N/A",
+                durationMs,
+                response.finishReason() != null ? response.finishReason() : "N/A");
 
         clearMdc();
         return response;
@@ -63,11 +69,11 @@ public class AuditLoggingFilter implements LlmRequestFilter {
     @Override
     public void onError(LlmChatRequest request, Exception ex, long durationMs) {
         log.error("LLMate ✗ Error   | provider={} model={} duration={}ms error={} message={}",
-            safe(request.provider()),
-            safe(request.model()),
-            durationMs,
-            ex.getClass().getSimpleName(),
-            ex.getMessage());
+                safe(request.getProvider()),
+                safe(request.getModel()),
+                durationMs,
+                ex.getClass().getSimpleName(),
+                ex.getMessage());
 
         clearMdc();
     }
@@ -78,5 +84,7 @@ public class AuditLoggingFilter implements LlmRequestFilter {
         MDC.remove("llm.tenant");
     }
 
-    private String safe(String s) { return s != null ? s : "unresolved"; }
+    private String safe(String s) {
+        return s != null ? s : "unresolved";
+    }
 }

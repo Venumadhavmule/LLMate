@@ -1,34 +1,52 @@
 package com.llmate.dto;
 
 import com.llmate.model.LlmChatResponse;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.stream.Collectors;
 
-public record ChatResponseDto(
-        String id,
-        String provider,
-        String model,
-        String content,                  // Shortcut — content of the first choice
-        List<ChatMessageDto> choices,
-        UsageDto usage,
-        Instant createdAt
-) {
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class ChatResponseDto {
+    private String id;
+    private String provider;
+    private String model;
+    private String content;
+    private List<ChatMessageDto> choices;
+    private UsageDto usage;
+    private Instant createdAt;
+
     public static ChatResponseDto from(LlmChatResponse r) {
-        List<ChatMessageDto> choices = r.choices().stream()
-            .map(c -> ChatMessageDto.from(c.message()))
-            .toList();
-        UsageDto usage = r.usage() != null
-            ? new UsageDto(r.usage().promptTokens(),
-                           r.usage().completionTokens(),
-                           r.usage().totalTokens())
-            : null;
+        List<ChatMessageDto> choices = r.getChoices().stream()
+                .map(c -> ChatMessageDto.from(c.getMessage()))
+                .collect(Collectors.toList());
+
+        UsageDto usage = r.getUsage() != null
+                ? new UsageDto(r.getUsage().getPromptTokens(),
+                        r.getUsage().getCompletionTokens(),
+                        r.getUsage().getTotalTokens())
+                : null;
+
         return new ChatResponseDto(
-            r.id(), r.provider(), r.model(),
-            r.firstContent(),
-            choices, usage, r.createdAt()
-        );
+                r.getId(), r.getProvider(), r.getModel(),
+                r.firstContent(),
+                choices, usage, r.getCreatedAt());
     }
 
-    public record UsageDto(int promptTokens, int completionTokens, int totalTokens) {}
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class UsageDto {
+        private int promptTokens;
+        private int completionTokens;
+        private int totalTokens;
+    }
 }

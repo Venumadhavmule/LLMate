@@ -79,8 +79,8 @@ public class LlmController {
      */
     @PostMapping("/chat")
     public ResponseEntity<ChatResponseDto> chat(@RequestBody ChatRequestDto body) {
-        log.debug("POST /api/v1/chat  model={} messages={}", body.model(),
-                body.messages() != null ? body.messages().size() : 0);
+        log.debug("POST /api/v1/chat  model={} messages={}", body.getModel(),
+                body.getMessages() != null ? body.getMessages().size() : 0);
         LlmChatResponse response = gateway.chat(toRequest(body));
         return ResponseEntity.ok(ChatResponseDto.from(response));
     }
@@ -108,10 +108,10 @@ public class LlmController {
      */
     @PostMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<String> chatStream(@RequestBody ChatRequestDto body) {
-        log.debug("POST /api/v1/chat/stream  model={}", body.model());
+        log.debug("POST /api/v1/chat/stream  model={}", body.getModel());
         return gateway.chatStream(toRequest(body))
-                .filter(chunk -> !chunk.finished() && !chunk.deltaContent().isEmpty())
-                .map(LlmStreamChunk::deltaContent);
+                .filter(chunk -> !chunk.isFinished() && !chunk.getDeltaContent().isEmpty())
+                .map(LlmStreamChunk::getDeltaContent);
     }
 
     // ══════════════════════════════════════════════════════════
@@ -136,15 +136,15 @@ public class LlmController {
      */
     @PostMapping(value = "/chat/stream/json", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<Map<String, Object>> chatStreamJson(@RequestBody ChatRequestDto body) {
-        log.debug("POST /api/v1/chat/stream/json  model={}", body.model());
+        log.debug("POST /api/v1/chat/stream/json  model={}", body.getModel());
         return gateway.chatStream(toRequest(body))
                 .map(chunk -> {
                     Map<String, Object> event = new LinkedHashMap<>();
-                    event.put("id", chunk.id());
-                    event.put("provider", chunk.provider());
-                    event.put("model", chunk.model());
-                    event.put("delta", chunk.deltaContent());
-                    event.put("done", chunk.finished());
+                    event.put("id", chunk.getId());
+                    event.put("provider", chunk.getProvider());
+                    event.put("model", chunk.getModel());
+                    event.put("delta", chunk.getDeltaContent());
+                    event.put("done", chunk.isFinished());
                     return event;
                 });
     }
@@ -171,12 +171,12 @@ public class LlmController {
     @PostMapping("/embed")
     public ResponseEntity<EmbeddingResponseDto> embed(@RequestBody EmbeddingRequestDto body) {
         log.debug("POST /api/v1/embed  provider={} model={} inputs={}",
-                body.provider(), body.model(), body.inputs() != null ? body.inputs().size() : 0);
+                body.getProvider(), body.getModel(), body.getInputs() != null ? body.getInputs().size() : 0);
         LlmEmbeddingRequest request = new LlmEmbeddingRequest(
-                body.provider(),
-                body.model(),
-                body.inputs() != null ? body.inputs() : List.of(),
-                body.tenantId());
+                body.getProvider(),
+                body.getModel(),
+                body.getInputs() != null ? body.getInputs() : List.of(),
+                body.getTenantId());
         return ResponseEntity.ok(EmbeddingResponseDto.from(gateway.embed(request)));
     }
 
@@ -201,7 +201,7 @@ public class LlmController {
     public List<ProviderInfoDto> providers() {
         return registry.all().stream()
                 .map(ProviderInfoDto::from)
-                .sorted((a, b) -> a.providerId().compareTo(b.providerId()))
+                .sorted((a, b) -> a.getProviderId().compareTo(b.getProviderId()))
                 .toList();
     }
 
@@ -301,13 +301,14 @@ public class LlmController {
 
             LlmImageResponse response = gateway.generateImage(request);
 
-            List<ImageResponseDto.ImageData> data = response.images().stream()
-                    .map(img -> new ImageResponseDto.ImageData(img.url(), img.b64Json(), img.revisedPrompt()))
+            List<ImageResponseDto.ImageData> data = response.getImages().stream()
+                    .map(img -> new ImageResponseDto.ImageData(img.getUrl(), img.getB64Json(), img.getRevisedPrompt()))
                     .toList();
 
             return ResponseEntity.ok(new ImageResponseDto(
-                    response.provider(), response.model(), data,
-                    response.createdAt() != null ? response.createdAt().toEpochMilli() : System.currentTimeMillis()));
+                    response.getProvider(), response.getModel(), data,
+                    response.getCreatedAt() != null ? response.getCreatedAt().toEpochMilli()
+                            : System.currentTimeMillis()));
         } catch (UnsupportedOperationException ex) {
             return ResponseEntity.status(400).body(ErrorDto.of("UnsupportedCapability", ex.getMessage()));
         }
@@ -337,7 +338,7 @@ public class LlmController {
 
             LlmTtsResponse response = gateway.textToSpeech(request);
 
-            String mediaType = switch (response.format()) {
+            String mediaType = switch (response.getFormat()) {
                 case "wav" -> "audio/wav";
                 case "opus" -> "audio/opus";
                 case "aac" -> "audio/aac";
@@ -347,7 +348,7 @@ public class LlmController {
 
             return ResponseEntity.ok()
                     .contentType(MediaType.parseMediaType(mediaType))
-                    .body(response.audio());
+                    .body(response.getAudio());
         } catch (UnsupportedOperationException ex) {
             return ResponseEntity.status(400).body(ErrorDto.of("UnsupportedCapability", ex.getMessage()));
         }
@@ -372,8 +373,8 @@ public class LlmController {
             LlmModerationResponse response = gateway.moderate(request);
 
             return ResponseEntity.ok(new ModerationResponseDto(
-                    response.provider(), response.model(), response.flagged(),
-                    response.categories(), response.scores()));
+                    response.getProvider(), response.getModel(), response.isFlagged(),
+                    response.getCategories(), response.getScores()));
         } catch (UnsupportedOperationException ex) {
             return ResponseEntity.status(400).body(ErrorDto.of("UnsupportedCapability", ex.getMessage()));
         }
@@ -463,8 +464,8 @@ public class LlmController {
     // ==============================================================
 
     private LlmChatRequest toRequest(ChatRequestDto body) {
-        List<LlmMessage> messages = body.messages() != null
-                ? body.messages().stream().map(ChatMessageDto::toModel).toList()
+        List<LlmMessage> messages = body.getMessages() != null
+                ? body.getMessages().stream().map(ChatMessageDto::toModel).toList()
                 : List.of();
 
         if (messages.isEmpty()) {
@@ -472,12 +473,12 @@ public class LlmController {
         }
 
         return LlmChatRequest.builder()
-                .provider(body.provider())
-                .model(body.model())
+                .provider(body.getProvider())
+                .model(body.getModel())
                 .messages(messages)
-                .temperature(body.temperature() != null ? body.temperature() : 0.7)
-                .maxTokens(body.maxTokens() != null ? body.maxTokens() : 1000)
-                .tenantId(body.tenantId())
+                .temperature(body.getTemperature() != null ? body.getTemperature() : 0.7)
+                .maxTokens(body.getMaxTokens() != null ? body.getMaxTokens() : 1000)
+                .tenantId(body.getTenantId())
                 .build();
     }
 }

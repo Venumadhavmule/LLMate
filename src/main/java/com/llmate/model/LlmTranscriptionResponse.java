@@ -1,28 +1,32 @@
 package com.llmate.model;
 
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
 import java.util.List;
 
-/**
- * Response from an audio transcription request.
- *
- * @param provider provider used
- * @param model    model used
- * @param text     full transcribed text
- * @param language detected language
- * @param duration audio duration in seconds
- * @param segments word/segment-level detail (if verbose_json)
- */
-public record LlmTranscriptionResponse(
-    String provider,
-    String model,
-    String text,
-    String language,
-    Double duration,
-    List<Segment> segments) {
-  public record Segment(
-      int id,
-      double start,
-      double end,
-      String text) {
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class LlmTranscriptionResponse {
+  private String provider;
+  private String model;
+  private String text;
+  private String language;
+  private Double duration;
+  private List<Segment> segments;
+
+  @Data
+  @Builder
+  @NoArgsConstructor
+  @AllArgsConstructor
+  public static class Segment {
+    private int id;
+    private double start;
+    private double end;
+    private String text;
   }
 }
