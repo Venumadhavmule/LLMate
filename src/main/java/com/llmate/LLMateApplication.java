@@ -48,7 +48,10 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
  * -d '{"model":"fast","messages":[{"role":"user","content":"Hello LLMate!"}]}'
  * ─────────────────────────────────────────────────────
  */
-@SpringBootApplication
+@SpringBootApplication(exclude = {
+        org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration.class,
+        org.springframework.ai.autoconfigure.vectorstore.pgvector.PgVectorStoreAutoConfiguration.class
+})
 public class LLMateApplication {
 
     public static void main(String[] args) {
