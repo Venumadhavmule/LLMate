@@ -138,10 +138,33 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
 
   protected LlmException mapException(Throwable ex) {
     String msg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
-    if (msg.contains("401") || msg.contains("Unauthorized") || msg.contains("invalid_api_key")) {
+
+    // Check if the cause chain contains an HTTP response exception
+    Throwable cause = ex;
+    while (cause != null) {
+      if (cause instanceof org.springframework.web.client.HttpStatusCodeException httpEx) {
+        int status = httpEx.getStatusCode().value();
+        String body = httpEx.getResponseBodyAsString();
+
+        if (status == 401 || status == 403) {
+          return new LlmAuthException("[" + providerId() + "] Authentication failed (HTTP " + status + "): " + body,
+              ex);
+        }
+        if (status == 429) {
+          return new LlmRateLimitException("[" + providerId() + "] Rate limit exceeded (HTTP 429): " + body, ex);
+        }
+        return new LlmProviderException(providerId(), "HTTP " + status + ": " + body, ex);
+      }
+      cause = cause.getCause();
+    }
+
+    // Fallback string matching if the exception type isn't a known HTTP wrapper
+    if (msg.contains("401") || msg.contains("403") || msg.toLowerCase().contains("unauthorized")
+        || msg.contains("invalid_api_key")) {
       return new LlmAuthException("[" + providerId() + "] Authentication failed: " + msg, ex);
     }
-    if (msg.contains("429") || msg.contains("rate_limit") || msg.contains("quota")) {
+    if (msg.contains("429") || msg.toLowerCase().contains("rate_limit") || msg.toLowerCase().contains("quota")
+        || msg.toLowerCase().contains("too many requests")) {
       return new LlmRateLimitException("[" + providerId() + "] Rate limit exceeded: " + msg, ex);
     }
     return new LlmProviderException(providerId(), msg, ex);

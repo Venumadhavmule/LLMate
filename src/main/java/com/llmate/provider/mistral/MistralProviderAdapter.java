@@ -158,6 +158,24 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
 
   private LlmException mapException(Throwable ex) {
     String msg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
+
+    Throwable cause = ex;
+    while (cause != null) {
+      if (cause instanceof org.springframework.web.client.HttpStatusCodeException httpEx) {
+        int status = httpEx.getStatusCode().value();
+        String body = httpEx.getResponseBodyAsString();
+
+        if (status == 401 || status == 403) {
+          return new LlmAuthException("[mistral] Authentication failed (HTTP " + status + "): " + body, ex);
+        }
+        if (status == 429) {
+          return new LlmRateLimitException("[mistral] Rate limit exceeded (HTTP 429): " + body, ex);
+        }
+        return new LlmProviderException("mistral", "HTTP " + status + ": " + body, ex);
+      }
+      cause = cause.getCause();
+    }
+
     if (msg.contains("401")) {
       return new LlmAuthException("[mistral] Authentication failed: " + msg, ex);
     }

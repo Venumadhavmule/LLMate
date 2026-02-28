@@ -339,10 +339,31 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
 
     private LlmException mapException(String provider, Throwable ex) {
         String msg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
-        if (msg.contains("401") || msg.contains("Unauthorized") || msg.contains("invalid_api_key")) {
+
+        Throwable cause = ex;
+        while (cause != null) {
+            if (cause instanceof org.springframework.web.client.HttpStatusCodeException httpEx) {
+                int status = httpEx.getStatusCode().value();
+                String body = httpEx.getResponseBodyAsString();
+
+                if (status == 401 || status == 403) {
+                    return new LlmAuthException(
+                            "[" + provider + "] Authentication failed (HTTP " + status + "): " + body, ex);
+                }
+                if (status == 429) {
+                    return new LlmRateLimitException("[" + provider + "] Rate limit exceeded (HTTP 429): " + body, ex);
+                }
+                return new LlmProviderException(provider, "HTTP " + status + ": " + body, ex);
+            }
+            cause = cause.getCause();
+        }
+
+        if (msg.contains("401") || msg.contains("403") || msg.toLowerCase().contains("unauthorized")
+                || msg.contains("invalid_api_key")) {
             return new LlmAuthException("[" + provider + "] Authentication failed: " + msg, ex);
         }
-        if (msg.contains("429") || msg.contains("rate_limit") || msg.contains("quota")) {
+        if (msg.contains("429") || msg.toLowerCase().contains("rate_limit") || msg.toLowerCase().contains("quota")
+                || msg.toLowerCase().contains("too many requests")) {
             return new LlmRateLimitException("[" + provider + "] Rate limit exceeded: " + msg, ex);
         }
         return new LlmProviderException(provider, msg, ex);
