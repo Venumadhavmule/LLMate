@@ -59,6 +59,17 @@ public class LlmRouter {
         String provider = request.getProvider();
         String model = request.getModel();
 
+        // ── Normalize Google provider and model prefixes explicitly ──
+        if ("google".equalsIgnoreCase(provider)) {
+            provider = "googlegenai";
+        }
+        if (model != null && model.toLowerCase().startsWith("google/")) {
+            model = model.substring("google/".length());
+            if (provider == null) {
+                provider = "googlegenai";
+            }
+        }
+
         // ── Smart Auto-Detection: Deduce provider from model name if not explicitly
         // set ──
         if (model != null && provider == null && !model.contains("/")) {

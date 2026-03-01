@@ -23,12 +23,12 @@ import java.util.Map;
  * llmate.providers.ollama.enabled=true
  *
  * # Routing
- * llmate.routing.default-provider=openai
- * llmate.routing.default-model=gpt-4o-mini
- * llmate.routing.aliases.fast=openai/gpt-4o-mini
+ * llmate.routing.default-provider=googlegenai
+ * llmate.routing.default-model=gemini-2.5-flash-lite
+ * llmate.routing.aliases.fast=googlegenai/gemini-2.5-flash-lite
  * llmate.routing.aliases.smart=anthropic/claude-3-5-sonnet-20241022
  * llmate.routing.aliases.local=ollama/llama3.2
- * llmate.routing.fallbacks[0]=openai/gpt-4o-mini
+ * llmate.routing.fallbacks[0]=googlegenai/gemini-2.5-flash-lite
  * llmate.routing.fallbacks[1]=ollama/llama3.2
  *
  * # Resilience
@@ -97,15 +97,15 @@ public class LlmateProperties {
 
     public static class RoutingConfig {
         /** Provider to use when no other routing matches. */
-        private String defaultProvider = "openai";
+        private String defaultProvider = "googlegenai";
 
         /** Model to use when no other routing matches. */
-        private String defaultModel = "gpt-4o-mini";
+        private String defaultModel = "gemini-2.5-flash-lite";
 
         /**
          * Named model aliases.
          * Key = alias name (e.g. "fast"), Value = "provider/model" (e.g.
-         * "openai/gpt-4o-mini").
+         * "googlegenai/gemini-2.5-flash-lite").
          */
         private Map<String, String> aliases = new HashMap<>();
 
