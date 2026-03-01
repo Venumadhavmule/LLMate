@@ -1,16 +1,17 @@
 package com.llmate.model;
 
-/**
- * Response from a text-to-speech request.
- *
- * @param provider provider used
- * @param model    model used
- * @param audio    raw audio bytes
- * @param format   audio format (e.g. "mp3", "wav")
- */
-public record LlmTtsResponse(
-    String provider,
-    String model,
-    byte[] audio,
-    String format) {
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class LlmTtsResponse {
+    private String provider;
+    private String model;
+    private byte[] audio;
+    private String format;
 }

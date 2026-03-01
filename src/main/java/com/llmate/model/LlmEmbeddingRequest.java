@@ -1,25 +1,25 @@
 package com.llmate.model;
 
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
 import java.util.List;
 import java.util.Objects;
 
-/**
- * Request to generate vector embeddings for one or more input strings.
- */
-public record LlmEmbeddingRequest(
-        String provider,
-        String model,
-        List<String> inputs,
-        String tenantId
-) {
-    public LlmEmbeddingRequest {
-        Objects.requireNonNull(inputs, "inputs must not be null");
-        if (inputs.isEmpty()) throw new IllegalArgumentException("inputs must not be empty");
-        inputs = List.copyOf(inputs);
-    }
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class LlmEmbeddingRequest {
+    private String provider;
+    private String model;
+    private List<String> inputs;
+    private String tenantId;
 
     public static LlmEmbeddingRequest of(String provider, String model, List<String> inputs) {
-        return new LlmEmbeddingRequest(provider, model, inputs, null);
+        return new LlmEmbeddingRequest(provider, model, List.copyOf(inputs), null);
     }
 
     public static LlmEmbeddingRequest single(String provider, String model, String input) {

@@ -159,9 +159,9 @@ public class LlmGateway {
      */
     public LlmEmbeddingResponse embed(LlmEmbeddingRequest request) {
         LlmChatRequest proxy = LlmChatRequest.builder()
-                .provider(request.provider())
-                .model(request.model())
-                .tenantId(request.tenantId())
+                .provider(request.getProvider())
+                .model(request.getModel())
+                .tenantId(request.getTenantId())
                 .userMessage("embed-routing-proxy")
                 .build();
         ProviderResolution resolution = router.resolve(proxy);
@@ -169,8 +169,8 @@ public class LlmGateway {
         LlmEmbeddingRequest routed = new LlmEmbeddingRequest(
                 resolution.resolvedProvider(),
                 resolution.resolvedModel(),
-                request.inputs(),
-                request.tenantId());
+                request.getInputs(),
+                request.getTenantId());
         log.debug("LLMate embed -> {}", resolution.describe());
         return resolution.adapter().embed(routed);
     }
@@ -181,7 +181,7 @@ public class LlmGateway {
      * Generate images from a text prompt.
      */
     public LlmImageResponse generateImage(LlmImageRequest request) {
-        LlmProviderAdapter adapter = resolveByProvider(request.provider(), LlmCapability.IMAGE_GENERATION);
+        LlmProviderAdapter adapter = resolveByProvider(request.getProvider(), LlmCapability.IMAGE_GENERATION);
         log.debug("LLMate image -> {}", adapter.providerId());
         return adapter.generateImage(request);
     }
@@ -192,7 +192,7 @@ public class LlmGateway {
      * Transcribe audio to text.
      */
     public LlmTranscriptionResponse transcribe(LlmTranscriptionRequest request) {
-        LlmProviderAdapter adapter = resolveByProvider(request.provider(), LlmCapability.AUDIO_TRANSCRIPTION);
+        LlmProviderAdapter adapter = resolveByProvider(request.getProvider(), LlmCapability.AUDIO_TRANSCRIPTION);
         log.debug("LLMate transcribe -> {}", adapter.providerId());
         return adapter.transcribe(request);
     }
@@ -203,7 +203,7 @@ public class LlmGateway {
      * Convert text to speech audio.
      */
     public LlmTtsResponse textToSpeech(LlmTtsRequest request) {
-        LlmProviderAdapter adapter = resolveByProvider(request.provider(), LlmCapability.AUDIO_TTS);
+        LlmProviderAdapter adapter = resolveByProvider(request.getProvider(), LlmCapability.AUDIO_TTS);
         log.debug("LLMate tts -> {}", adapter.providerId());
         return adapter.textToSpeech(request);
     }
@@ -214,7 +214,7 @@ public class LlmGateway {
      * Moderate content for safety violations.
      */
     public LlmModerationResponse moderate(LlmModerationRequest request) {
-        LlmProviderAdapter adapter = resolveByProvider(request.provider(), LlmCapability.MODERATION);
+        LlmProviderAdapter adapter = resolveByProvider(request.getProvider(), LlmCapability.MODERATION);
         log.debug("LLMate moderate -> {}", adapter.providerId());
         return adapter.moderate(request);
     }

@@ -1,9 +1,18 @@
 package com.llmate.model;
 
-/**
- * Token usage statistics returned with a model response.
- */
-public record LlmUsage(int promptTokens, int completionTokens, int totalTokens) {
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class LlmUsage {
+    private int promptTokens;
+    private int completionTokens;
+    private int totalTokens;
 
     public static LlmUsage of(int prompt, int completion) {
         return new LlmUsage(prompt, completion, prompt + completion);

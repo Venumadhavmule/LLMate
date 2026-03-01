@@ -1,19 +1,29 @@
 package com.llmate.model;
 
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
 import java.util.Objects;
 
-/**
- * A single message in an LLM conversation (role + content).
- */
-public record LlmMessage(MessageRole role, String content) {
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class LlmMessage {
+    private MessageRole role;
+    private String content;
 
-    public LlmMessage {
-        Objects.requireNonNull(role,    "role must not be null");
-        Objects.requireNonNull(content, "content must not be null");
+    public static LlmMessage system(String content) {
+        return new LlmMessage(MessageRole.SYSTEM, content);
     }
 
-    // ── Static factory helpers ────────────────────────────────
-    public static LlmMessage system(String content)    { return new LlmMessage(MessageRole.SYSTEM,    content); }
-    public static LlmMessage user(String content)      { return new LlmMessage(MessageRole.USER,      content); }
-    public static LlmMessage assistant(String content) { return new LlmMessage(MessageRole.ASSISTANT, content); }
+    public static LlmMessage user(String content) {
+        return new LlmMessage(MessageRole.USER, content);
+    }
+
+    public static LlmMessage assistant(String content) {
+        return new LlmMessage(MessageRole.ASSISTANT, content);
+    }
 }

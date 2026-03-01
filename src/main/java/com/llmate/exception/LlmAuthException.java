@@ -1,8 +1,12 @@
 package com.llmate.exception;
 
-/** Provider returned HTTP 401/403 — bad API key or insufficient permissions. */
-public class LlmAuthException extends LlmProviderException {
-    public LlmAuthException(String provider) {
-        super(provider, "Authentication failed — check your API key in application.properties", 401);
+/** Raised when a provider API call fails due to invalid credentials. */
+public class LlmAuthException extends LlmException {
+    public LlmAuthException(String message) {
+        super(LlmErrorCode.LLM_AUTH_FAILED, message);
+    }
+
+    public LlmAuthException(String message, Throwable cause) {
+        super(LlmErrorCode.LLM_AUTH_FAILED, message, cause);
     }
 }

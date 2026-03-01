@@ -3,6 +3,7 @@ package com.llmate.provider.mistral;
 import com.llmate.exception.LlmAuthException;
 import com.llmate.exception.LlmProviderException;
 import com.llmate.exception.LlmRateLimitException;
+import com.llmate.exception.LlmException;
 import com.llmate.model.*;
 import com.llmate.provider.LlmProviderAdapter;
 import org.slf4j.Logger;
@@ -76,11 +77,11 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
 
   @Override
   public LlmChatResponse chat(LlmChatRequest request) {
-    log.debug("Mistral > chat model={} messages={}", request.model(), request.messages().size());
+    log.debug("Mistral > chat model={} messages={}", request.getModel(), request.getMessages().size());
     try {
       ChatResponse response = chatModel.call(buildPrompt(request));
       LlmChatResponse result = mapResponse(request, response);
-      log.debug("Mistral [OK] chat tokens={}", result.usage().totalTokens());
+      log.debug("Mistral [OK] chat tokens={}", result.getUsage().getTotalTokens());
       return result;
     } catch (Exception ex) {
       throw mapException(ex);
@@ -89,8 +90,9 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
 
   @Override
   public Flux<LlmStreamChunk> chatStream(LlmChatRequest request) {
-    log.debug("Mistral > stream model={}", request.model());
+    log.debug("Mistral > stream model={}", request.getModel());
     String streamId = UUID.randomUUID().toString();
+
     return chatModel.stream(buildPrompt(request))
         .map(chunk -> {
           String delta = "";
@@ -100,28 +102,30 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
             if (delta == null)
               delta = "";
             if (chunk.getResult().getMetadata() != null) {
-              done = "stop".equalsIgnoreCase(chunk.getResult().getMetadata().getFinishReason());
+              String reason = chunk.getResult().getMetadata().getFinishReason();
+              done = "stop".equalsIgnoreCase(reason);
             }
           }
-          return new LlmStreamChunk(streamId, "mistral", request.model(), delta, done, null);
+          return new LlmStreamChunk(streamId, "mistral", request.getModel(), delta, done, null);
         })
         .onErrorMap(this::mapException);
   }
 
   private Prompt buildPrompt(LlmChatRequest req) {
     List<Message> msgs = new ArrayList<>();
-    for (LlmMessage m : req.messages()) {
-      msgs.add(switch (m.role()) {
-        case SYSTEM -> new SystemMessage(m.content());
-        case ASSISTANT -> new AssistantMessage(m.content());
-        default -> new UserMessage(m.content());
+    for (LlmMessage m : req.getMessages()) {
+      msgs.add(switch (m.getRole()) {
+        case SYSTEM -> new SystemMessage(m.getContent());
+        case ASSISTANT -> new AssistantMessage(m.getContent());
+        default -> new UserMessage(m.getContent());
       });
     }
-    MistralAiChatOptions.Builder opts = MistralAiChatOptions.builder().model(req.model());
-    if (req.temperature() != null)
-      opts.temperature((double) req.temperature());
-    if (req.maxTokens() != null)
-      opts.maxTokens(req.maxTokens());
+    MistralAiChatOptions.Builder opts = MistralAiChatOptions.builder()
+        .model(req.getModel());
+    if (req.getTemperature() != null)
+      opts.temperature(req.getTemperature());
+    if (req.getMaxTokens() != null)
+      opts.maxTokens(req.getMaxTokens());
     return new Prompt(msgs, opts.build());
   }
 
@@ -141,7 +145,7 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
       int c = u.getCompletionTokens() != null ? u.getCompletionTokens().intValue() : 0;
       usage = LlmUsage.of(p, c);
     }
-    return new LlmChatResponse(UUID.randomUUID().toString(), "mistral", req.model(),
+    return new LlmChatResponse(UUID.randomUUID().toString(), "mistral", req.getModel(),
         List.of(new LlmChoice(0, LlmMessage.assistant(content), finishReason)),
         usage, Instant.now());
   }
@@ -152,12 +156,32 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
         "Mistral content moderation is not configured or available in this Spring AI version");
   }
 
-  private LlmProviderException mapException(Throwable ex) {
+  private LlmException mapException(Throwable ex) {
     String msg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
-    if (msg.contains("401") || msg.contains("Unauthorized"))
-      return new LlmAuthException("mistral");
-    if (msg.contains("429") || msg.contains("rate_limit"))
-      return new LlmRateLimitException("mistral", msg);
+
+    Throwable cause = ex;
+    while (cause != null) {
+      if (cause instanceof org.springframework.web.client.HttpStatusCodeException httpEx) {
+        int status = httpEx.getStatusCode().value();
+        String body = httpEx.getResponseBodyAsString();
+
+        if (status == 401 || status == 403) {
+          return new LlmAuthException("[mistral] Authentication failed (HTTP " + status + "): " + body, ex);
+        }
+        if (status == 429) {
+          return new LlmRateLimitException("[mistral] Rate limit exceeded (HTTP 429): " + body, ex);
+        }
+        return new LlmProviderException("mistral", "HTTP " + status + ": " + body, ex);
+      }
+      cause = cause.getCause();
+    }
+
+    if (msg.contains("401")) {
+      return new LlmAuthException("[mistral] Authentication failed: " + msg, ex);
+    }
+    if (msg.contains("429")) {
+      return new LlmRateLimitException("[mistral] Rate limit exceeded: " + msg, ex);
+    }
     return new LlmProviderException("mistral", msg, ex);
   }
 }

@@ -1,10 +1,19 @@
 package com.llmate.dto;
 
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
 import java.util.List;
 
-public record EmbeddingRequestDto(
-        String provider,
-        String model,
-        List<String> inputs,
-        String tenantId
-) {}
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class EmbeddingRequestDto {
+        private String provider;
+        private String model;
+        private List<String> inputs;
+        private String tenantId;
+}

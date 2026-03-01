@@ -10,19 +10,34 @@ public class LlmProviderException extends LlmException {
     private final int httpStatus;
 
     public LlmProviderException(String provider, String message, int httpStatus) {
-        super("[" + provider + "] " + message);
-        this.provider   = provider;
+        super(resolveErrorCode(httpStatus), "[" + provider + "] " + message);
+        this.provider = provider;
         this.httpStatus = httpStatus;
     }
 
     public LlmProviderException(String provider, String message, Throwable cause) {
-        super("[" + provider + "] " + message, cause);
-        this.provider   = provider;
+        super(LlmErrorCode.LLM_PROVIDER_ERROR, "[" + provider + "] " + message, cause);
+        this.provider = provider;
         this.httpStatus = -1;
     }
 
-    public String getProvider()  { return provider; }
-    public int getHttpStatus()   { return httpStatus; }
+    private static LlmErrorCode resolveErrorCode(int httpStatus) {
+        return switch (httpStatus) {
+            case 400 -> LlmErrorCode.LLM_BAD_REQUEST;
+            case 401, 403 -> LlmErrorCode.LLM_AUTH_FAILED;
+            case 404 -> LlmErrorCode.LLM_PROVIDER_NOT_FOUND;
+            case 429 -> LlmErrorCode.LLM_RATE_LIMIT;
+            default -> LlmErrorCode.LLM_PROVIDER_ERROR;
+        };
+    }
+
+    public String getProvider() {
+        return provider;
+    }
+
+    public int getHttpStatus() {
+        return httpStatus;
+    }
 
     public boolean isRetryable() {
         return httpStatus == 429 || httpStatus >= 500;

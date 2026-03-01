@@ -1,6 +1,16 @@
 package com.llmate.model;
 
-/**
- * One completion choice from the model (most responses have exactly one).
- */
-public record LlmChoice(int index, LlmMessage message, String finishReason) {}
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class LlmChoice {
+  private int index;
+  private LlmMessage message;
+  private String finishReason;
+}
