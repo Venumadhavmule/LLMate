@@ -10,13 +10,13 @@ LLMate is designed around the **Adapter Pattern** combined with a **Strategy Reg
 flowchart TD
     Client["REST Client (cURL, Postman, Web App)"] --> Controller["LlmController (REST API)"]
     
-    subgraph Core "LLMate Gateway Core"
+    subgraph Core ["LLMate Gateway Core"]
         Controller --> Gateway["LlmGateway (Orchestrator)"]
         Gateway --> Filters["LlmRequestFilter Chain"]
         Gateway --> Router["LlmRouter (Routing Engine)"]
     end
     
-    subgraph Registry "Provider Adapter Layer"
+    subgraph Registry ["Provider Adapter Layer"]
         Router --> Reg["ProviderRegistry"]
         Reg --> OpenAI["OpenAiProviderAdapter"]
         Reg --> Anthropic["AnthropicProviderAdapter"]
@@ -78,20 +78,25 @@ Any exception thrown (e.g., `LlmRateLimitException`, `LlmAuthException`) bubbles
 LLMate scales beyond text chat by providing generic data endpoints mapped dynamically to providers capable of multimodal generation.
 
 ```mermaid
-mindmap
-  root((LLMate Endpoints))
-    Text
-      /api/v1/chat
-      /api/v1/chat/stream
-    Audio
-      /api/v1/audio/transcribe (Whisper)
-      /api/v1/audio/tts (TTS-1)
-    Vision
-      /api/v1/images/generate (DALL-E)
-    Safety
-      /api/v1/moderation (OpenAI Mod)
-    Vectors
-      /api/v1/embed (nomic, ada)
+flowchart LR
+    Root((LLMate Endpoints))
+    
+    Root --> Text
+    Text --> T1["/api/v1/chat"]
+    Text --> T2["/api/v1/chat/stream"]
+    
+    Root --> Audio
+    Audio --> A1["/api/v1/audio/transcribe (Whisper)"]
+    Audio --> A2["/api/v1/audio/tts (TTS-1)"]
+    
+    Root --> Vision
+    Vision --> V1["/api/v1/images/generate (DALL-E)"]
+    
+    Root --> Safety
+    Safety --> S1["/api/v1/moderation (OpenAI Mod)"]
+    
+    Root --> Vectors
+    Vectors --> Vec1["/api/v1/embed (nomic, ada)"]
 ```
 
 The system dynamically queries the provider's `capabilities()` (e.g., `IMAGE_GENERATION`, `AUDIO_TTS`) before dispatching requests, immediately failing fast with a 400 Bad Request if the target provider doesn't support the requested modality.
