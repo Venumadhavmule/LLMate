@@ -4,6 +4,7 @@ import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import java.util.Map;
 
 @Data
 @Builder
@@ -16,12 +17,13 @@ public class LlmStreamChunk {
     private String deltaContent;
     private boolean finished;
     private LlmUsage usage;
+    private Map<String, Object> providerOptions;
 
     public static LlmStreamChunk token(String id, String provider, String model, String delta) {
-        return new LlmStreamChunk(id, provider, model, delta, false, null);
+        return new LlmStreamChunk(id, provider, model, delta, false, null, null);
     }
 
     public static LlmStreamChunk done(String id, String provider, String model, LlmUsage usage) {
-        return new LlmStreamChunk(id, provider, model, "", true, usage);
+        return new LlmStreamChunk(id, provider, model, "", true, usage, null);
     }
 }

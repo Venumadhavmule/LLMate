@@ -116,7 +116,13 @@ public class AnthropicProviderAdapter implements LlmProviderAdapter {
                             done = "end_turn".equalsIgnoreCase(reason) || "stop".equalsIgnoreCase(reason);
                         }
                     }
-                    return new LlmStreamChunk(streamId, "anthropic", request.getModel(), delta, done, null);
+                    return LlmStreamChunk.builder()
+                            .id(streamId)
+                            .provider("anthropic")
+                            .model(request.getModel())
+                            .deltaContent(delta)
+                            .finished(done)
+                            .build();
                 })
                 .onErrorMap(this::mapException);
     }

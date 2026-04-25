@@ -145,6 +145,9 @@ public class LlmController {
                     event.put("model", chunk.getModel());
                     event.put("delta", chunk.getDeltaContent());
                     event.put("done", chunk.isFinished());
+                    if (chunk.getProviderOptions() != null) {
+                        event.put("providerOptions", chunk.getProviderOptions());
+                    }
                     return event;
                 });
     }
@@ -477,7 +480,7 @@ public class LlmController {
                 .model(body.getModel())
                 .messages(messages)
                 .temperature(body.getTemperature() != null ? body.getTemperature() : 0.7)
-                .maxTokens(body.getMaxTokens() != null ? body.getMaxTokens() : 1000)
+                .maxTokens(body.getMaxTokens() != null ? body.getMaxTokens() : 4096)
                 .tenantId(body.getTenantId())
                 .build();
     }

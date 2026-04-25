@@ -18,7 +18,7 @@ public class LlmChatRequest {
     private String model;
     private List<LlmMessage> messages = new ArrayList<>();
     private Double temperature = 0.7;
-    private Integer maxTokens = 1000;
+    private Integer maxTokens = 4096;
     private Map<String, Object> providerOptions = Map.of();
     private String tenantId;
 
@@ -43,7 +43,7 @@ public class LlmChatRequest {
         private String model;
         private final List<LlmMessage> messages = new ArrayList<>();
         private Double temperature = 0.7;
-        private Integer maxTokens = 1000;
+        private Integer maxTokens = 4096;
         private Map<String, Object> providerOptions = Map.of();
         private String tenantId;
 

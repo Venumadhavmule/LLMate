@@ -123,7 +123,13 @@ public class OllamaProviderAdapter implements LlmProviderAdapter {
                             done = "stop".equalsIgnoreCase(reason);
                         }
                     }
-                    return new LlmStreamChunk(streamId, "ollama", request.getModel(), delta, done, null);
+                    return LlmStreamChunk.builder()
+                            .id(streamId)
+                            .provider("ollama")
+                            .model(request.getModel())
+                            .deltaContent(delta)
+                            .finished(done)
+                            .build();
                 })
                 .onErrorMap(ex -> new LlmProviderException("ollama", ex.getMessage(), ex));
     }

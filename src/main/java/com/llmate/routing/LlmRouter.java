@@ -9,6 +9,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -70,52 +72,9 @@ public class LlmRouter {
             }
         }
 
-        // ── Smart Auto-Detection: Deduce provider from model name if not explicitly
-        // set ──
+        // ── Smart Auto-Detection: Deduce provider from model name if not explicitly set ──
         if (model != null && provider == null && !model.contains("/")) {
-            String lowerModel = model.toLowerCase();
-            if (lowerModel.contains("gpt") || lowerModel.contains("dall-e") || lowerModel.contains("tts")
-                    || lowerModel.contains("whisper") || lowerModel.contains("text-embedding")
-                    || lowerModel.contains("omni")) {
-                provider = "openai";
-            } else if (lowerModel.contains("claude")) {
-                provider = "anthropic";
-            } else if (lowerModel.contains("gemini")) {
-                provider = "googlegenai";
-            } else if (lowerModel.contains("mixtral") || lowerModel.contains("mistral")
-                    || lowerModel.contains("codestral")) {
-                provider = "mistral";
-            } else if (lowerModel.contains("deepseek")) {
-                provider = "deepseek";
-            } else if (lowerModel.contains("sonar")) {
-                provider = "perplexity";
-            } else if (lowerModel.contains("nemotron")) {
-                provider = "nvidia";
-            }
-        }
-
-        // ── Smart Auto-Detection: Deduce provider from model name if not explicitly
-        // set ──
-        if (model != null && provider == null && !model.contains("/")) {
-            String lowerModel = model.toLowerCase();
-            if (lowerModel.contains("gpt") || lowerModel.contains("dall-e") || lowerModel.contains("tts")
-                    || lowerModel.contains("whisper") || lowerModel.contains("text-embedding")
-                    || lowerModel.contains("omni")) {
-                provider = "openai";
-            } else if (lowerModel.contains("claude")) {
-                provider = "anthropic";
-            } else if (lowerModel.contains("gemini")) {
-                provider = "googlegenai";
-            } else if (lowerModel.contains("mixtral") || lowerModel.contains("mistral")
-                    || lowerModel.contains("codestral")) {
-                provider = "mistral";
-            } else if (lowerModel.contains("deepseek")) {
-                provider = "deepseek";
-            } else if (lowerModel.contains("sonar")) {
-                provider = "perplexity";
-            } else if (lowerModel.contains("nemotron")) {
-                provider = "nvidia";
-            }
+            provider = deduceProviderFromModel(model);
         }
 
         // ── Step 1: LiteLLM-style "provider/model" shorthand ──────
@@ -195,5 +154,48 @@ public class LlmRouter {
 
         // ── Nothing matched ────────────────────────────────────────
         throw new LlmNoProviderFoundException(request.getProvider(), request.getModel());
+    }
+
+    /**
+     * Returns a list of available fallback resolutions defined in properties.
+     */
+    public List<ProviderResolution> resolveFallbacks() {
+        List<ProviderResolution> resolutions = new ArrayList<>();
+        for (String entry : props.getRouting().getFallbacks()) {
+            if (entry == null || !entry.contains("/"))
+                continue;
+            String[] parts = entry.split("/", 2);
+            String fbProvider = parts[0];
+            String fbModel = parts[1];
+            registry.find(fbProvider).ifPresent(adapter -> {
+                if (adapter.isAvailable()) {
+                    resolutions.add(new ProviderResolution(adapter, fbProvider, fbModel));
+                }
+            });
+        }
+        return resolutions;
+    }
+
+    private String deduceProviderFromModel(String model) {
+        String lowerModel = model.toLowerCase();
+        if (lowerModel.contains("gpt") || lowerModel.contains("dall-e") || lowerModel.contains("tts")
+                || lowerModel.contains("whisper") || lowerModel.contains("text-embedding")
+                || lowerModel.contains("omni")) {
+            return "openai";
+        } else if (lowerModel.contains("claude")) {
+            return "anthropic";
+        } else if (lowerModel.contains("gemini")) {
+            return "googlegenai";
+        } else if (lowerModel.contains("mixtral") || lowerModel.contains("mistral")
+                || lowerModel.contains("codestral")) {
+            return "mistral";
+        } else if (lowerModel.contains("deepseek")) {
+            return "deepseek";
+        } else if (lowerModel.contains("sonar")) {
+            return "perplexity";
+        } else if (lowerModel.contains("nemotron")) {
+            return "nvidia";
+        }
+        return null;
     }
 }
