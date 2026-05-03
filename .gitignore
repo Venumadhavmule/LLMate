@@ -57,6 +57,7 @@ logs/
 .env.*
 application-local.properties
 application-secrets.properties
+src/main/resources/application.properties
 
 # --- Misc ---
 *.bak
