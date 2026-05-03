@@ -85,7 +85,7 @@ Providers marked with `—` do not expose that capability. Groq through OCI GenA
 
 | Tool  | Version | Link                                 |
 |-------|---------|--------------------------------------|
-| Java  | 21+     | https://adoptium.net                 |
+| Java  | 21+     | https://adoptium.net/temurin/releases/?version=21 |
 | Maven | 3.8+    | https://maven.apache.org             |
 
 At least one API key is needed. Google Gemini is the default and is free to start with.
