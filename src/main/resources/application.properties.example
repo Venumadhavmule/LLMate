@@ -187,7 +187,7 @@ llmate.routing.default-provider=googlegenai
 llmate.routing.default-model=gemini-2.5-flash-lite
 
 # Named aliases
-llmate.routing.aliases.fast=googlegenai/gemini-2.5-flash-lite
+llmate.routing.aliases.fast=openai/gpt-4o-mini
 llmate.routing.aliases.smart=anthropic/claude-3-5-sonnet-20241022
 llmate.routing.aliases.powerful=openai/gpt-4o
 llmate.routing.aliases.cheap=googlegenai/gemini-2.5-flash-lite

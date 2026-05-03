@@ -1,38 +1,81 @@
-# LLMate 🤖
+# LLMate
 
-**Universal AI Gateway for Java — The LiteLLM for the JVM**
+**The LiteLLM for the JVM — one REST API for every LLM provider.**
 
-One Spring Boot server. Multiple LLM providers. One unified REST API.
-Route to OpenAI, Anthropic, and Ollama from a single endpoint — no code changes, no restarts.
+Stop juggling SDKs. LLMate is a Spring Boot gateway that unifies OpenAI, Anthropic, Google Gemini, Ollama, and 12 more providers behind a single `/api/v1/chat` endpoint. Switch models with a config change. Get automatic fallbacks, retry logic, and Prometheus metrics for free.
 
----
-
-## Why LLMate?
-
-| Without LLMate                              | With LLMate                              |
-|---------------------------------------------|------------------------------------------|
-| Separate SDK per provider                   | One REST API for all providers           |
-| Hard-coded model names in code              | Named aliases in application.properties  |
-| No automatic fallback on outage             | Configurable fallback chain              |
-| Roll your own retry / rate-limit logic      | Resilience4j built in                    |
-| No unified metrics                          | Prometheus + Grafana ready               |
-| Provider lock-in                            | Switch providers in one line of config   |
+*Looking for a UI? Check out the **[LLMate Chat](https://github.com/Venumadhavmule/LLMate-Chat)** companion frontend.*
 
 ---
 
-## Providers
+## See It In Action
 
-| Provider  | Chat | Stream | Embed | Image | Audio | Moderation | Multimodal | Notes                     |
-|-----------|------|--------|-------|-------|-------|------------|------------|---------------------------|
-| OpenAI    | ✅   | ✅     | ✅    | ✅    | ✅    | ✅         | ✅         | gpt-4o, dall-e-3, whisper |
-| Anthropic | ✅   | ✅     | ❌    | ❌    | ❌    | ❌         | ✅         | claude-3-5-sonnet         |
-| Ollama    | ✅   | ✅     | ✅    | ❌    | ❌    | ❌         | ❌         | Local, free               |
-| Google    | ✅   | ✅     | ❌    | ❌    | ❌    | ❌         | ✅         | gemini-2.0-flash          |
-| Mistral   | ✅   | ✅     | ❌    | ❌    | ❌    | ✅         | ❌         | mistral-large-latest      |
-| Groq      | ✅   | ✅     | ❌    | ❌    | ❌    | ❌         | ❌         | Ultra-fast inference      |
-| DeepSeek  | ✅   | ✅     | ❌    | ❌    | ❌    | ❌         | ❌         | deepseek-chat, reasoner   |
-| Perplexity| ✅   | ✅     | ❌    | ❌    | ❌    | ❌         | ❌         | sonar-pro, reasoning      |
-| ... and 8 more! (NVIDIA, HuggingFace, MiniMax, Moonshot, ZhiPu, Cohere, QianFan, OCI GenAI) |
+### Backend API
+```bash
+# One command to ask any model
+curl -X POST http://localhost:8080/api/v1/chat \
+  -H "Content-Type: application/json" \
+  -d '{"model":"fast","messages":[{"role":"user","content":"What is a record in Java 21?"}]}'
+```
+
+```json
+{
+  "id": "3f8a2b1c",
+  "provider": "openai",
+  "model": "gpt-4o-mini",
+  "content": "A record in Java 21 is a special kind of class...",
+  "usage": { "promptTokens": 28, "completionTokens": 95, "totalTokens": 123 }
+}
+```
+
+Change `"fast"` to `"smart"` and the same request routes to Claude. Change it to `"local"` and it hits your local Ollama. Zero code changes.
+
+### Frontend UI
+Prefer a visual interface? Use **[LLMate Chat](https://github.com/Venumadhavmule/LLMate-Chat)** — the official React frontend for this gateway. It supports real-time SSE streaming, theme switching, and multi-model selection out of the box.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://github.com/Venumadhavmule/LLMate-Chat/blob/main/docs/llmate-interface-dark.png?raw=true">
+  <source media="(prefers-color-scheme: light)" srcset="https://github.com/Venumadhavmule/LLMate-Chat/blob/main/docs/llmate-interface-light.png?raw=true">
+  <img alt="LLMate Chat Preview" src="https://github.com/Venumadhavmule/LLMate-Chat/blob/main/docs/llmate-interface-light.png?raw=true" width="600">
+</picture>
+
+---
+
+## Features
+
+- **16 LLM providers** behind one unified REST API (OpenAI, Anthropic, Google Gemini, Ollama, Groq, DeepSeek, Mistral, Perplexity, NVIDIA, HuggingFace, Cohere, and more)
+- **Named aliases** — map `"fast"`, `"smart"`, `"local"` to any provider/model in config
+- **Automatic fallback chain** — if OpenAI is down, route to Anthropic, then Ollama
+- **SSE streaming** with both plain-text and structured JSON chunk formats
+- **Multimodal endpoints** — embeddings, image generation (DALL-E 3), audio transcription (Whisper), TTS, and content moderation
+- **RAG pipeline** — built-in document ingestion and retrieval-augmented generation via PGVector
+- **Resilience4j** retry + circuit breaker baked into the request pipeline
+- **Prometheus + Grafana** metrics at `/actuator/prometheus` with per-provider latency, token usage, and error rates
+
+---
+
+## Supported Providers
+
+| Provider   | Chat | Stream | Embed | Image | Audio | Moderation | Multimodal | Notes                        |
+|------------|------|--------|-------|-------|-------|------------|------------|------------------------------|
+| OpenAI     | ✅   | ✅     | ✅    | ✅    | ✅    | ✅         | ✅         | gpt-4o, dall-e-3, whisper    |
+| Anthropic  | ✅   | ✅     | —     | —     | —     | —          | ✅         | claude-3-5-sonnet            |
+| Google     | ✅   | ✅     | —     | —     | —     | —          | ✅         | gemini-2.5-flash-lite        |
+| Ollama     | ✅   | ✅     | ✅    | —     | —     | —          | —          | Local, free, no API key      |
+| Mistral    | ✅   | ✅     | —     | —     | —     | ✅         | —          | mistral-large, codestral     |
+| Groq       | ✅   | ✅     | —     | —     | —     | —          | —          | LPU-accelerated inference    |
+| DeepSeek   | ✅   | ✅     | —     | —     | —     | —          | —          | deepseek-chat, reasoner      |
+| Perplexity | ✅   | ✅     | —     | —     | —     | —          | —          | Search-augmented (sonar-pro) |
+| NVIDIA NIM | ✅   | ✅     | —     | —     | —     | —          | —          | Nemotron, Llama on NIM       |
+| HuggingFace| ✅   | ✅     | —     | —     | —     | —          | —          | Inference Endpoints           |
+| Cohere     | ✅   | ✅     | —     | —     | —     | —          | —          | command-r-plus               |
+| MiniMax    | ✅   | ✅     | —     | —     | —     | —          | —          | abab6.5-chat                 |
+| Moonshot   | ✅   | ✅     | —     | —     | —     | —          | —          | moonshot-v1-128k             |
+| ZhiPu AI   | ✅   | ✅     | —     | —     | —     | —          | —          | glm-4-plus                   |
+| QianFan    | ✅   | ✅     | —     | —     | —     | —          | —          | ERNIE 4.0                    |
+| OCI GenAI  | ✅   | ✅     | —     | —     | —     | —          | —          | Oracle Cloud                 |
+
+Providers marked with `—` do not expose that capability. Groq through OCI GenAI use the **OpenAI-compatible adapter** — any provider with an OpenAI-compatible API can be added with zero code.
 
 ---
 
@@ -40,23 +83,23 @@ Route to OpenAI, Anthropic, and Ollama from a single endpoint — no code change
 
 ### Prerequisites
 
-| Tool       | Version | Where to get it                        |
-|------------|---------|----------------------------------------|
-| Java       | 21+     | https://adoptium.net                   |
-| Maven      | 3.8+    | https://maven.apache.org               |
-| OpenAI key | —       | https://platform.openai.com/api-keys   |
-| Anthropic  | —       | https://console.anthropic.com          |
+| Tool  | Version | Link                                 |
+|-------|---------|--------------------------------------|
+| Java  | 21+     | https://adoptium.net                 |
+| Maven | 3.8+    | https://maven.apache.org             |
 
-### 1. Configure API keys
+At least one API key is needed. Google Gemini is the default and is free to start with.
 
-Set environment variables (recommended — keeps secrets out of files):
+### 1. Set API Keys
 
 ```bash
+# Pick the providers you want (at minimum one)
 export OPENAI_API_KEY=sk-...
 export ANTHROPIC_API_KEY=sk-ant-...
+# Google Gemini key is pre-configured for quick testing
 ```
 
-Or edit `src/main/resources/application.properties` directly:
+Or edit `src/main/resources/application.properties`:
 
 ```properties
 spring.ai.openai.api-key=sk-your-key-here
@@ -69,19 +112,40 @@ spring.ai.anthropic.api-key=sk-ant-your-key-here
 mvn clean package -DskipTests
 ```
 
-> **Note on Vector Store (PGVector):** If you plan to use the built-in PGVector RAG capabilities, ensure you have a PostgreSQL database configured in `application.properties` (e.g., `spring.datasource.url=...`). By default, the application is configured to run without it via `@SpringBootApplication(exclude = DataSourceAutoConfiguration.class)`.
-
 ### 3. Run
 
 ```bash
-# Using Maven
 mvn spring-boot:run
-
-# Or run the fat JAR directly
+# or
 java -jar target/llmate.jar
 ```
 
-LLMate starts at **http://localhost:8080**
+LLMate starts at **http://localhost:8080**. You should see:
+
+```
++======================================================+
+|         LLMate - Universal AI Gateway                 |
+|         The LiteLLM for Java                          |
+|         Starting on http://localhost:8080             |
++======================================================+
+```
+
+### 4. Verify
+
+```bash
+curl http://localhost:8080/api/v1/health
+```
+
+Expected output:
+
+```json
+{
+  "status": "UP",
+  "application": "LLMate",
+  "availableProviders": 3,
+  "totalProviders": 4
+}
+```
 
 ---
 
@@ -90,7 +154,6 @@ LLMate starts at **http://localhost:8080**
 ### POST /api/v1/chat — Blocking Chat
 
 ```bash
-# Named alias (most common)
 curl -X POST http://localhost:8080/api/v1/chat \
   -H "Content-Type: application/json" \
   -d '{
@@ -102,33 +165,19 @@ curl -X POST http://localhost:8080/api/v1/chat \
   }'
 ```
 
-```json
-{
-  "id": "3f8a2b1c",
-  "provider": "openai",
-  "model": "gpt-4o-mini",
-  "content": "A record in Java 21 is a special kind of class...",
-  "usage": { "promptTokens": 28, "completionTokens": 95, "totalTokens": 123 },
-  "createdAt": "2026-02-23T10:15:30Z"
-}
-```
+**Model routing formats:**
 
-**Routing formats supported in the `model` field:**
+| `model` value                           | Routes to                            |
+|-----------------------------------------|--------------------------------------|
+| `"fast"`                                | alias → `openai/gpt-4o-mini`          |
+| `"smart"`                               | alias → `anthropic/claude-3-5-sonnet` |
+| `"local"`                               | alias → `ollama/llama3.2`            |
+| `"openai/gpt-4o"`                       | LiteLLM shorthand (explicit)         |
+| `"gpt-4o"` (no provider prefix)         | Auto-detected → `openai`            |
+| `"gemini-2.0-flash"` (no prefix)        | Auto-detected → `googlegenai`       |
+| `null` / omitted                        | uses global default                  |
 
-| `model` value                              | Routes to                              |
-|--------------------------------------------|----------------------------------------|
-| `"fast"`                                   | alias → `openai/gpt-4o-mini`          |
-| `"smart"`                                  | alias → `anthropic/claude-3-5-sonnet` |
-| `"local"`                                  | alias → `ollama/llama3.2`             |
-| `"openai/gpt-4o"`                          | LiteLLM shorthand (explicit)          |
-| `"anthropic/claude-3-5-haiku-20241022"`    | LiteLLM shorthand (explicit)          |
-| `null` / omitted                           | uses `llmate.routing.default-*`       |
-
----
-
-### POST /api/v1/chat/stream — Streaming (SSE)
-
-Each SSE event contains a raw text token delta.
+### POST /api/v1/chat/stream — SSE Plain Text
 
 ```bash
 curl -N -X POST http://localhost:8080/api/v1/chat/stream \
@@ -137,198 +186,151 @@ curl -N -X POST http://localhost:8080/api/v1/chat/stream \
   -d '{"model":"smart","messages":[{"role":"user","content":"Tell me a short story"}]}'
 ```
 
-```
-data: Once
-data:  upon
-data:  a
-data:  time...
-```
+Output: `data: Once\ndata:  upon\ndata:  a\ndata:  time...`
 
-### POST /api/v1/chat/stream/json — Streaming with JSON chunks
+### POST /api/v1/chat/stream/json — SSE with JSON Metadata
 
-Each SSE event is a JSON object — useful for JavaScript `EventSource` or clients needing metadata.
-
-```bash
-curl -N -X POST http://localhost:8080/api/v1/chat/stream/json \
-  -H "Content-Type: application/json" \
-  -H "Accept: text/event-stream" \
-  -d '{"model":"fast","messages":[{"role":"user","content":"Hi!"}]}'
-```
+Each SSE event includes provider, model, and done flag:
 
 ```
-data: {"id":"abc123","provider":"openai","model":"gpt-4o-mini","delta":"Hi","done":false}
-data: {"id":"abc123","provider":"openai","model":"gpt-4o-mini","delta":"!","done":false}
-data: {"id":"abc123","provider":"openai","model":"gpt-4o-mini","delta":"","done":true}
+data: {"id":"abc123","provider":"openai","model":"gpt-4o-mini","delta":"Hello","done":false}
+data: {"id":"abc123","provider":"openai","model":"gpt-4o-mini","delta":"!","done":true}
 ```
-
----
 
 ### POST /api/v1/embed — Text Embeddings
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/embed \
   -H "Content-Type: application/json" \
-  -d '{
-    "provider": "openai",
-    "model": "text-embedding-3-small",
-    "inputs": [
-      "Semantic search is powerful",
-      "LLMate routes LLM calls across providers"
-    ]
-  }'
+  -d '{"provider":"openai","model":"text-embedding-3-small","inputs":["Hello world"]}'
 ```
 
-```json
-{
-  "provider": "openai",
-  "model": "text-embedding-3-small",
-  "count": 2,
-  "dimensions": 1536,
-  "embeddings": [[0.012, -0.034, ...], [0.087, 0.001, ...]]
-}
-```
-
-**Ollama embeddings (free, local):**
+### POST /api/v1/images/generate — Image Generation
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/embed \
-  -d '{"provider":"ollama","model":"nomic-embed-text","inputs":["Hello world"]}'
+curl -X POST http://localhost:8080/api/v1/images/generate \
+  -H "Content-Type: application/json" \
+  -d '{"provider":"openai","prompt":"a cat in space","size":"1024x1024"}'
 ```
 
----
-
-### Additional Multimodal & Tool Capabilities
-- **POST /api/v1/images/generate** — Generate images using OpenAI (DALL-E 3)
-- **POST /api/v1/audio/transcribe** — Transcribe audio using OpenAI (Whisper)
-- **POST /api/v1/audio/tts** — Text-to-Speech using OpenAI
-- **POST /api/v1/moderation** — Content moderation (OpenAI)
-- **Chat Memory & Tools** — Built-in `LlmChatMemoryService` and `LlmToolCallingService`
-
----
-
-### GET /api/v1/providers
+### POST /api/v1/audio/tts — Text-to-Speech
 
 ```bash
-curl http://localhost:8080/api/v1/providers
+curl -X POST http://localhost:8080/api/v1/audio/tts \
+  -H "Content-Type: application/json" \
+  -d '{"provider":"openai","input":"Hello from LLMate","voice":"alloy"}' \
+  --output speech.mp3
 ```
 
-```json
-[
-  {
-    "providerId": "anthropic",
-    "displayName": "Anthropic",
-    "capabilities": ["CHAT", "STREAMING", "TOOL_CALLING", "VISION"],
-    "available": true
-  },
-  {
-    "providerId": "ollama",
-    "displayName": "Ollama (local)",
-    "capabilities": ["CHAT", "EMBEDDINGS", "STREAMING"],
-    "available": false
-  },
-  {
-    "providerId": "openai",
-    "displayName": "OpenAI",
-    "capabilities": ["CHAT", "EMBEDDINGS", "JSON_MODE", "STREAMING", "TOOL_CALLING", "VISION"],
-    "available": true
-  }
-]
-```
-
-### GET /api/v1/models
+### POST /api/v1/moderation — Content Safety
 
 ```bash
-curl http://localhost:8080/api/v1/models
+curl -X POST http://localhost:8080/api/v1/moderation \
+  -H "Content-Type: application/json" \
+  -d '{"provider":"openai","input":"some text to check"}'
 ```
 
-```json
-{
-  "defaultProvider": "openai",
-  "defaultModel": "gpt-4o-mini",
-  "aliases": {
-    "fast": "openai/gpt-4o-mini",
-    "smart": "anthropic/claude-3-5-sonnet-20241022",
-    "local": "ollama/llama3.2"
-  },
-  "fallbacks": ["openai/gpt-4o-mini", "anthropic/claude-3-5-haiku-20241022", "ollama/llama3.2"]
-}
-```
-
-### GET /api/v1/health
+### POST /api/v1/rag/ingest — Document Ingestion (RAG)
 
 ```bash
-curl http://localhost:8080/api/v1/health
+curl -X POST http://localhost:8080/api/v1/rag/ingest \
+  -H "Content-Type: application/json" \
+  -d '{"documentId":"doc-1","title":"My Document","content":"Full text here..."}'
 ```
 
-```json
-{
-  "status": "UP",
-  "application": "LLMate",
-  "availableProviders": 2,
-  "totalProviders": 3,
-  "providers": [
-    {"id": "openai",    "name": "OpenAI",        "available": true},
-    {"id": "anthropic", "name": "Anthropic",     "available": true},
-    {"id": "ollama",    "name": "Ollama (local)", "available": false}
-  ]
-}
-```
+### GET /api/v1/providers — List Active Providers
+
+### GET /api/v1/models — Routing Table (aliases, defaults, fallbacks)
+
+### GET /api/v1/health — Gateway Health Summary
 
 ---
 
 ## Configuration
 
-All configuration lives in `src/main/resources/application.properties`.
+All settings live in `src/main/resources/application.properties`.
 
-### Adding your own aliases (zero code required)
+### Model Aliases
 
-```properties
-# Add any alias pointing to any provider/model
-llmate.routing.aliases.mybot=openai/gpt-4o
-llmate.routing.aliases.summary=anthropic/claude-3-5-haiku-20241022
-llmate.routing.aliases.fast-local=ollama/phi3
-
-# Then use it:
-# curl -d '{"model":"mybot","messages":[...]}' /api/v1/chat
-```
-
-### Disable a provider (no key / not using it)
+Map friendly names to any provider/model. No code changes needed:
 
 ```properties
-llmate.providers.openai.enabled=false
+llmate.routing.aliases.fast=openai/gpt-4o-mini
+llmate.routing.aliases.smart=anthropic/claude-3-5-sonnet-20241022
+llmate.routing.aliases.local=ollama/llama3.2
+llmate.routing.aliases.powerful=openai/gpt-4o
+llmate.routing.aliases.code=ollama/codellama
+llmate.routing.aliases.deepseek=deepseek/deepseek-chat
 ```
 
-### Change default routing
+### Default Routing
 
 ```properties
-llmate.routing.default-provider=anthropic
-llmate.routing.default-model=claude-3-5-sonnet-20241022
+llmate.routing.default-provider=googlegenai
+llmate.routing.default-model=gemini-2.5-flash-lite
 ```
+
+### Fallback Chain
+
+```properties
+llmate.routing.fallbacks[0]=openai/gpt-4o-mini
+llmate.routing.fallbacks[1]=anthropic/claude-3-5-haiku-20241022
+llmate.routing.fallbacks[2]=ollama/llama3.2
+```
+
+### Provider Toggles
+
+```properties
+llmate.providers.openai.enabled=true
+llmate.providers.anthropic.enabled=true
+llmate.providers.ollama.enabled=true
+llmate.providers.mistral.enabled=false
+llmate.providers.groq.enabled=false
+llmate.providers.googlegenai.enabled=true
+```
+
+### Resilience
+
+```properties
+llmate.resilience.retry-max-attempts=3
+llmate.resilience.retry-wait-duration=PT1S
+llmate.resilience.circuit-breaker-enabled=true
+llmate.resilience.failure-rate-threshold=50
+llmate.resilience.wait-duration-in-open-state=PT30S
+```
+
+### Environment Variables
+
+| Variable             | Required | Description                          |
+|----------------------|----------|--------------------------------------|
+| `OPENAI_API_KEY`     | If using OpenAI | OpenAI API key                |
+| `ANTHROPIC_API_KEY`  | If using Anthropic | Anthropic API key          |
+| `GROQ_API_KEY`       | If using Groq | Groq API key                    |
+| `DEEPSEEK_API_KEY`   | If using DeepSeek | DeepSeek API key            |
+| `MISTRAL_API_KEY`    | If using Mistral | Mistral API key              |
+| `PERPLEXITY_API_KEY` | If using Perplexity | Perplexity API key        |
+| `NVIDIA_API_KEY`     | If using NVIDIA | NVIDIA NIM API key            |
+| `HUGGINGFACE_API_KEY`| If using HuggingFace | HuggingFace token        |
 
 ---
 
 ## Using Ollama (Free Local Models)
 
 ```bash
-# 1. Install Ollama
+# 1. Install
 brew install ollama           # macOS
 # or download from https://ollama.ai
 
-# 2. Start the server
+# 2. Start
 ollama serve
 
-# 3. Pull models (pick what you need)
+# 3. Pull models
 ollama pull llama3.2          # 3B — fast, great for most tasks
-ollama pull mistral           # 7B — strong reasoning
-ollama pull phi3              # Microsoft 3.8B — small but smart
-ollama pull gemma2            # Google 9B — excellent quality
-ollama pull codellama         # Code-focused Llama
-ollama pull nomic-embed-text  # Embeddings (required for /api/v1/embed)
+ollama pull nomic-embed-text  # Embeddings (for /api/v1/embed)
+ollama pull codellama         # Code-focused
+ollama pull phi3              # Microsoft 3.8B — small but capable
 
-# 4. Enable in application.properties (already enabled by default)
-# llmate.providers.ollama.enabled=true
-
-# 5. Call it
+# 4. Use it
 curl -X POST http://localhost:8080/api/v1/chat \
   -H "Content-Type: application/json" \
   -d '{"model":"local","messages":[{"role":"user","content":"Hello from Ollama!"}]}'
@@ -337,84 +339,152 @@ curl -X POST http://localhost:8080/api/v1/chat \
 Or use Docker:
 
 ```bash
-docker compose up -d          # starts Ollama in a container
-# Pulls llama3.2 + nomic-embed-text automatically on first start
+docker compose up -d
+# Automatically pulls llama3.2 + nomic-embed-text on first start
+```
+
+---
+
+## Architecture
+
+```
+                     ┌──────────────────────────┐
+  HTTP Request ────> │     LlmController        │  REST API endpoints
+                     │     /api/v1/*             │
+                     └─────────┬────────────────┘
+                               │
+                     ┌─────────▼────────────────┐
+                     │      LlmGateway           │  Central orchestrator
+                     │  (pre-filters → route →   │
+                     │   retry → call → post)    │
+                     └─────────┬────────────────┘
+                               │
+              ┌────────────────┼────────────────┐
+              │                │                │
+     ┌────────▼──────┐ ┌──────▼──────┐ ┌───────▼──────┐
+     │ AuditLogging  │ │   Metrics   │ │    Retry     │
+     │   Filter      │ │   Filter    │ │   Filter     │
+     │  (order=5)    │ │  (order=10) │ │  (order=50)  │
+     └────────┬──────┘ └──────┬──────┘ └───────┬──────┘
+              └────────────────┼────────────────┘
+                               │
+                     ┌─────────▼────────────────┐
+                     │       LlmRouter           │  Alias → Shorthand →
+                     │  (5-step resolution)      │  Explicit → Fallback →
+                     │                           │  Default
+                     └─────────┬────────────────┘
+                               │
+                     ┌─────────▼────────────────┐
+                     │   ProviderRegistry        │  Auto-discovers all
+                     │   (Spring IoC)            │  @Component adapters
+                     └─────────┬────────────────┘
+                               │
+       ┌──────────┬────────────┼──────────┬──────────┐
+       │          │            │          │          │
+   ┌───▼───┐ ┌───▼────┐ ┌────▼───┐ ┌────▼───┐ ┌───▼────────┐
+   │OpenAI │ │Anthropic│ │Ollama  │ │Google  │ │OpenAI-Compat│
+   │Adapter│ │Adapter  │ │Adapter │ │GenAI   │ │(Groq, etc.) │
+   └───────┘ └────────┘ └────────┘ └────────┘ └─────────────┘
+```
+
+### Request Pipeline
+
+1. **Pre-filters** run in order: audit logging (MDC context), metrics start, retry setup
+2. **LlmRouter** resolves the `model` field through 5 steps: LiteLLM shorthand → named alias → explicit provider/model → fallback chain → global default
+3. **Smart auto-detection** deduces provider from model name (`"gpt-4o"` → openai, `"claude-3"` → anthropic, `"gemini"` → googlegenai)
+4. **Resilience4j Retry** wraps the provider call with configurable retry + circuit breaker
+5. **Provider adapter** makes the actual API call (Spring AI for native providers, HTTP client for OpenAI-compatible)
+6. **Post-filters** record latency, token counts, and completion status
+7. **Streaming** uses Project Reactor `Flux<LlmStreamChunk>` with automatic fallback on stream failure
+
+### Project Structure
+
+```
+src/main/java/com/llmate/
+├── LLMateApplication.java          @SpringBootApplication entry point
+├── controller/
+│   └── LlmController.java          REST API (all /api/v1/* endpoints)
+├── gateway/
+│   └── LlmGateway.java             Central orchestrator — inject this bean
+├── routing/
+│   ├── LlmRouter.java              5-step model resolution
+│   └── ProviderResolution.java      Resolution result (adapter + provider + model)
+├── provider/
+│   ├── LlmProviderAdapter.java      SPI interface — implement to add providers
+│   ├── ProviderRegistry.java        Auto-discovers @Component adapters
+│   ├── openai/                      Native Spring AI: OpenAI
+│   ├── anthropic/                   Native Spring AI: Anthropic
+│   ├── ollama/                      Native Spring AI: Ollama
+│   ├── mistral/                     Native Spring AI: Mistral
+│   ├── googlegenai/                 OpenAI-compat: Google Gemini
+│   ├── groq/                        OpenAI-compat: Groq
+│   ├── deepseek/                    OpenAI-compat: DeepSeek
+│   ├── perplexity/                  OpenAI-compat: Perplexity
+│   ├── nvidia/                      OpenAI-compat: NVIDIA NIM
+│   ├── huggingface/                 OpenAI-compat: HuggingFace
+│   ├── cohere/                      OpenAI-compat: Cohere
+│   └── openaicompat/                Base class for OpenAI-compatible providers
+├── filter/
+│   ├── LlmRequestFilter.java        Filter interface (ordered pipeline)
+│   ├── AuditLoggingFilter.java       MDC + structured logging (order=5)
+│   ├── MetricsFilter.java            Micrometer/Prometheus metrics (order=10)
+│   └── RetryFilter.java              Resilience4j retry wrapper (order=50)
+├── model/                            Unified request/response types (18 classes)
+├── dto/                              JSON API shapes (12 classes)
+├── config/
+│   ├── LlmateProperties.java         All llmate.* config bindings
+│   ├── LlmateHealthIndicator.java     /actuator/health integration
+│   └── CorsConfig.java               CORS for frontend
+├── memory/
+│   └── LlmChatMemoryService.java      In-memory chat session management
+├── tool/
+│   └── LlmToolCallingService.java     Function/tool calling support
+├── rag/
+│   └── LlmRagService.java             PGVector-based RAG pipeline
+├── mcp/
+│   └── LlmMcpClientConfig.java        Model Context Protocol integration
+├── exception/                          Typed exceptions (auth, rate-limit, no-provider)
+└── advice/
+    └── GlobalExceptionHandler.java     @ControllerAdvice error mapping
 ```
 
 ---
 
 ## Adding a Custom Provider
 
-Implement one interface and annotate with `@Component`:
+Implement `LlmProviderAdapter`, annotate with `@Component`, done:
 
 ```java
-package com.mycompany.llmate;
-
-import com.llmate.model.*;
-import com.llmate.provider.LlmProviderAdapter;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.stereotype.Component;
-import java.util.Set;
-
 @Component
 @ConditionalOnProperty(name = "llmate.providers.myai.enabled", havingValue = "true")
 public class MyAiAdapter implements LlmProviderAdapter {
 
-    @Override
-    public String providerId()  { return "myai"; }
-
-    @Override
-    public String displayName() { return "My Custom AI"; }
-
-    @Override
-    public Set<LlmCapability> capabilities() {
+    @Override public String providerId()  { return "myai"; }
+    @Override public String displayName() { return "My Custom AI"; }
+    @Override public Set<LlmCapability> capabilities() {
         return Set.of(LlmCapability.CHAT);
     }
-
-    @Override
-    public LlmChatResponse chat(LlmChatRequest request) {
-        // Call your API here...
+    @Override public LlmChatResponse chat(LlmChatRequest request) {
         String content = callMyApi(request.messages());
-        return new LlmChatResponse(
-            UUID.randomUUID().toString(), "myai", request.model(),
-            List.of(new LlmChoice(0, LlmMessage.assistant(content), "stop")),
-            LlmUsage.empty(), Instant.now()
-        );
+        return new LlmChatResponse(/* ... */);
     }
 }
 ```
-
-Enable it and add an alias — done:
 
 ```properties
 llmate.providers.myai.enabled=true
 llmate.routing.aliases.mymodel=myai/my-model-v1
 ```
 
-```bash
-curl -d '{"model":"mymodel","messages":[...]}' /api/v1/chat
-```
+For providers with an OpenAI-compatible API, extend `OpenAiCompatibleProviderAdapter` — streaming and chat are handled automatically.
 
 ---
 
 ## Observability
 
-### Prometheus + Grafana
+### Prometheus Metrics
 
-All metrics are available at `GET /actuator/prometheus`.
-
-```bash
-# Request rate by provider
-curl http://localhost:8080/actuator/prometheus | grep llmate_chat_requests
-
-# Latency
-curl http://localhost:8080/actuator/prometheus | grep llmate_chat_latency
-
-# Token usage
-curl http://localhost:8080/actuator/prometheus | grep llmate_tokens
-```
-
-**Grafana queries:**
+All metrics available at `GET /actuator/prometheus`:
 
 ```promql
 # Requests per second by provider
@@ -424,8 +494,7 @@ rate(llmate_chat_requests_total[5m])
 histogram_quantile(0.99, rate(llmate_chat_latency_seconds_bucket[5m]))
 
 # Total tokens today
-increase(llmate_tokens_prompt_total[24h])
-+ increase(llmate_tokens_completion_total[24h])
+increase(llmate_tokens_prompt_total[24h]) + increase(llmate_tokens_completion_total[24h])
 
 # Error rate
 rate(llmate_errors_total[5m])
@@ -433,74 +502,22 @@ rate(llmate_errors_total[5m])
 
 ### Structured Logging
 
-Every request/response is logged with MDC context:
+Every request/response logs with MDC context:
 
 ```
-10:15:30.421 INFO  com.llmate.filter.AuditLoggingFilter — LLMate ▶ Request  | provider=unresolved model=fast messages=2 tenant=null
-10:15:31.883 INFO  com.llmate.filter.AuditLoggingFilter — LLMate ✓ Response | provider=openai model=gpt-4o-mini tokens=123 duration=1462ms finishReason=stop
+10:15:30.421 INFO  com.llmate.filter.AuditLoggingFilter -- LLMate > Request  | provider=unresolved model=fast messages=2
+10:15:31.883 INFO  com.llmate.filter.AuditLoggingFilter -- LLMate < Response | provider=openai model=gpt-4o-mini tokens=123 duration=1462ms
 ```
 
----
+### Actuator Endpoints
 
-## Project Structure
-
-```
-llmate.com/
-├── pom.xml                                        Single Maven module
-├── docker-compose.yml                             Ollama setup
-│
-└── src/main/java/com/llmate/
-    │
-    ├── LLMateApplication.java                     @SpringBootApplication entry point
-    │
-    ├── model/                                     Unified request/response model
-    │   ├── LlmChatRequest.java                    Request with fluent builder
-    │   ├── LlmChatResponse.java                   Response with helpers
-    │   ├── LlmStreamChunk.java                    SSE streaming token
-    │   ├── LlmEmbeddingRequest.java
-    │   ├── LlmEmbeddingResponse.java
-    │   ├── LlmMessage.java
-    │   ├── LlmChoice.java
-    │   ├── LlmUsage.java
-    │   ├── MessageRole.java
-    │   └── LlmCapability.java
-    │
-    ├── provider/                                  Provider adapter layer
-    │   ├── LlmProviderAdapter.java                SPI interface — implement to add providers
-    │   ├── ProviderRegistry.java                  Auto-discovers all @Component adapters
-    │   ├── openai/OpenAiProviderAdapter.java      OpenAI: chat + stream + embeddings
-    │   ├── anthropic/AnthropicProviderAdapter.java Anthropic: chat + stream
-    │   └── ollama/OllamaProviderAdapter.java      Ollama: chat + stream + embeddings (local)
-    │
-    ├── routing/
-    │   ├── LlmRouter.java                         Resolves alias/shorthand/explicit/default
-    │   └── ProviderResolution.java                Result of routing
-    │
-    ├── filter/                                    Pre/post interceptor pipeline
-    │   ├── LlmRequestFilter.java                  Interface — @Component to register
-    │   ├── AuditLoggingFilter.java                MDC + structured logging  (order=5)
-    │   ├── MetricsFilter.java                     Micrometer metrics        (order=10)
-    │   └── RetryFilter.java                       Resilience4j retry        (order=50)
-    │
-    ├── gateway/
-    │   └── LlmGateway.java                        Primary bean — inject this in your code
-    │
-    ├── config/
-    │   ├── LlmateProperties.java                  All llmate.* configuration properties
-    │   └── LlmateHealthIndicator.java             /actuator/health integration
-    │
-    ├── controller/
-    │   └── LlmController.java                     REST API (/api/v1/*)
-    │
-    └── dto/                                       JSON request/response shapes
-        ├── ChatRequestDto.java
-        ├── ChatResponseDto.java
-        ├── ChatMessageDto.java
-        ├── EmbeddingRequestDto.java
-        ├── EmbeddingResponseDto.java
-        ├── ProviderInfoDto.java
-        └── ErrorDto.java
-```
+| Endpoint               | Description                         |
+|------------------------|-------------------------------------|
+| `/actuator/health`     | Full health with provider status    |
+| `/actuator/prometheus` | Prometheus scrape target            |
+| `/actuator/metrics`    | Spring Boot metrics explorer        |
+| `/actuator/env`        | Environment properties              |
+| `/actuator/loggers`    | Runtime log level management        |
 
 ---
 
@@ -510,20 +527,46 @@ llmate.com/
 # All tests (no API keys needed — providers disabled in test profile)
 mvn test
 
-# Specific test
+# Specific test class
 mvn test -Dtest=LLMateApplicationTests
 ```
 
 ---
 
-## Build a Deployable JAR
+## Deployment
 
 ```bash
+# Build the fat JAR
 mvn clean package -DskipTests
+
+# Run anywhere with Java 21+
 java -jar target/llmate.jar
 ```
 
-The fat JAR is self-contained and includes an embedded Tomcat server.
+The JAR is self-contained with an embedded Tomcat server. Set environment variables for API keys and override any `llmate.*` property via standard Spring Boot mechanisms (`--server.port=9090`, env vars, external config files).
+
+---
+
+## Tech Stack
+
+| Layer        | Technology                              |
+|--------------|-----------------------------------------|
+| Runtime      | Java 21, Spring Boot 3.3.4              |
+| AI Framework | Spring AI 1.0.0-M6 (OpenAI, Anthropic, Ollama, Mistral starters) |
+| Streaming    | Project Reactor (Flux)                  |
+| Resilience   | Resilience4j 2.2.0 (retry + circuit breaker) |
+| Metrics      | Micrometer + Prometheus Registry        |
+| RAG          | PGVector Store (optional)               |
+| Build        | Maven, single module                    |
+
+---
+
+## Known Limitations
+
+- PGVector RAG requires a PostgreSQL database with the `pgvector` extension. Excluded by default via `@SpringBootApplication(exclude = ...)`.
+- Ollama must be running locally (or via Docker) before LLMate starts for `ollama` provider to report as available.
+- MCP (Model Context Protocol) integration is experimental.
+- No built-in authentication. Add Spring Security or an API gateway in front for production use.
 
 ---
 
