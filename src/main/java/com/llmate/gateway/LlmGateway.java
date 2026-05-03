@@ -143,13 +143,35 @@ public class LlmGateway {
      * Reactive streaming chat -- returns a cold Flux of token chunks.
      */
     public Flux<LlmStreamChunk> chatStream(LlmChatRequest request) {
-        LlmChatRequest processed = applyPreProcessors(request);
-        ProviderResolution resolution = router.resolve(processed);
-        LlmChatRequest routed = processed.withProviderAndModel(
-                resolution.resolvedProvider(), resolution.resolvedModel());
+        return chatStreamWithFallback(request);
+    }
 
-        log.debug("LLMate stream -> {}", resolution.describe());
-        return resolution.adapter().chatStream(routed);
+    public Flux<LlmStreamChunk> chatStreamWithFallback(LlmChatRequest request) {
+        LlmChatRequest processed = applyPreProcessors(request);
+        ProviderResolution primary = router.resolve(processed);
+        return executeStreamWithFallback(processed, primary, 0);
+    }
+
+    private Flux<LlmStreamChunk> executeStreamWithFallback(LlmChatRequest request, ProviderResolution resolution, int attempt) {
+        LlmChatRequest routed = request.withProviderAndModel(resolution.resolvedProvider(), resolution.resolvedModel());
+        log.debug("LLMate stream [attempt={}] -> {}", attempt, resolution.describe());
+
+        return resolution.adapter().chatStream(routed)
+                .onErrorResume(ex -> {
+                    log.warn("Stream failure on {} (attempt {}): {}", resolution.resolvedProvider(), attempt, ex.getMessage());
+                    List<ProviderResolution> fallbacks = router.resolveFallbacks();
+                    if (attempt < fallbacks.size()) {
+                        ProviderResolution nextFb = fallbacks.get(attempt);
+                        LlmStreamChunk marker = LlmStreamChunk.builder()
+                                .deltaContent("")
+                                .provider(nextFb.resolvedProvider())
+                                .model(nextFb.resolvedModel())
+                                .providerOptions(Collections.singletonMap("fallback_notice", "Primary provider unavailable — switched to " + nextFb.resolvedProvider()))
+                                .build();
+                        return Flux.just(marker).concatWith(executeStreamWithFallback(request, nextFb, attempt + 1));
+                    }
+                    return Flux.error(ex);
+                });
     }
 
     // -- Embeddings -----------------------------------------------

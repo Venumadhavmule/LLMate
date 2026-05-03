@@ -139,7 +139,13 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
                             done = "stop".equalsIgnoreCase(chunk.getResult().getMetadata().getFinishReason());
                         }
                     }
-                    return new LlmStreamChunk(streamId, "openai", request.getModel(), delta, done, null);
+                    return LlmStreamChunk.builder()
+                            .id(streamId)
+                            .provider("openai")
+                            .model(request.getModel())
+                            .deltaContent(delta)
+                            .finished(done)
+                            .build();
                 })
                 .onErrorMap(ex -> mapException("openai", ex));
     }

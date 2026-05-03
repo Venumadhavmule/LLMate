@@ -106,7 +106,13 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
               done = "stop".equalsIgnoreCase(reason);
             }
           }
-          return new LlmStreamChunk(streamId, "mistral", request.getModel(), delta, done, null);
+          return LlmStreamChunk.builder()
+                  .id(streamId)
+                  .provider("mistral")
+                  .model(request.getModel())
+                  .deltaContent(delta)
+                  .finished(done)
+                  .build();
         })
         .onErrorMap(this::mapException);
   }

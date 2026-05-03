@@ -1,0 +1,1 @@
+LLMate — LLM Gateway Client for Java & Spring Boot

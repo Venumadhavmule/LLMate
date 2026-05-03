@@ -8,25 +8,31 @@ LLMate is designed around the **Adapter Pattern** combined with a **Strategy Reg
 
 ```mermaid
 flowchart TD
-    Client["REST Client (cURL, Postman, Web App)"] --> Controller["LlmController (REST API)"]
+    %% Styling Definitions
+    classDef client fill:#b4befe,stroke:#313244,stroke-width:2px,color:#11111b,font-weight:bold,rx:5,ry:5
+    classDef core fill:#cba6f7,stroke:#313244,stroke-width:2px,color:#11111b,font-weight:bold,rx:5,ry:5
+    classDef provider fill:#a6e3a1,stroke:#313244,stroke-width:2px,color:#11111b,rx:5,ry:5
+    classDef aux fill:#f9e2af,stroke:#313244,stroke-width:2px,color:#11111b,rx:5,ry:5
+
+    Client["REST Client (cURL, Postman, Web App)"]:::client --> Controller["LlmController (REST API)"]:::core
     
-    subgraph Core "LLMate Gateway Core"
-        Controller --> Gateway["LlmGateway (Orchestrator)"]
-        Gateway --> Filters["LlmRequestFilter Chain"]
-        Gateway --> Router["LlmRouter (Routing Engine)"]
+    subgraph Core ["LLMate Gateway Core"]
+        Controller --> Gateway["LlmGateway (Orchestrator)"]:::core
+        Gateway --> Filters["LlmRequestFilter Chain"]:::core
+        Gateway --> Router["LlmRouter (Routing Engine)"]:::core
     end
     
-    subgraph Registry "Provider Adapter Layer"
-        Router --> Reg["ProviderRegistry"]
-        Reg --> OpenAI["OpenAiProviderAdapter"]
-        Reg --> Anthropic["AnthropicProviderAdapter"]
-        Reg --> Ollama["OllamaProviderAdapter"]
-        Reg --> Mistral["MistralProviderAdapter"]
-        Reg --> Compat["12x OpenAiCompatibleAdapters (Groq, DeepSeek, etc.)"]
+    subgraph Registry ["Provider Adapter Layer"]
+        Router --> Reg["ProviderRegistry"]:::core
+        Reg --> OpenAI["OpenAiProviderAdapter"]:::provider
+        Reg --> Anthropic["AnthropicProviderAdapter"]:::provider
+        Reg --> Ollama["OllamaProviderAdapter"]:::provider
+        Reg --> Mistral["MistralProviderAdapter"]:::provider
+        Reg --> Compat["12x OpenAiCompatibleAdapters (Groq, DeepSeek, etc.)"]:::provider
     end
     
-    Filters --> Resilience["Resilience4j (Retry / Circuit Breaker)"]
-    Filters --> Metrics["Micrometer (Prometheus Metrics)"]
+    Filters --> Resilience["Resilience4j (Retry / Circuit Breaker)"]:::aux
+    Filters --> Metrics["Micrometer (Prometheus Metrics)"]:::aux
 ```
 
 ## Detailed Request Flow
@@ -41,16 +47,23 @@ The `LlmGateway` is the central orchestrator. It executes the Pre-Processing fil
 
 ```mermaid
 sequenceDiagram
+    autonumber
+    
+    box rgb(203, 166, 247, 0.2) Core Gateway Layer
     participant Ctrl as LlmController
     participant GW as LlmGateway
     participant F as Filters
     participant R as LlmRouter
+    end
+    
+    box rgb(166, 227, 161, 0.2) Provider Adapter Layer
     participant P as Provider Adapter
+    end
     
     Ctrl->>GW: chat(request)
     GW->>F: apply preProcess(request)
     GW->>R: resolve(request)
-    R-->>GW: ProviderResolution (Provider ID + Actual Model)
+    R-->>GW: ProviderResolution (Provider ID + Model)
     GW->>P: execute chat()
     P-->>GW: LlmChatResponse
     GW->>F: apply postProcess(response)
@@ -78,20 +91,30 @@ Any exception thrown (e.g., `LlmRateLimitException`, `LlmAuthException`) bubbles
 LLMate scales beyond text chat by providing generic data endpoints mapped dynamically to providers capable of multimodal generation.
 
 ```mermaid
-mindmap
-  root((LLMate Endpoints))
-    Text
-      /api/v1/chat
-      /api/v1/chat/stream
-    Audio
-      /api/v1/audio/transcribe (Whisper)
-      /api/v1/audio/tts (TTS-1)
-    Vision
-      /api/v1/images/generate (DALL-E)
-    Safety
-      /api/v1/moderation (OpenAI Mod)
-    Vectors
-      /api/v1/embed (nomic, ada)
+flowchart LR
+    %% Styling Definitions
+    classDef root fill:#f38ba8,stroke:#313244,stroke-width:3px,color:#11111b,font-weight:bold
+    classDef category fill:#89b4fa,stroke:#313244,stroke-width:2px,color:#11111b,font-weight:bold,rx:10,ry:10
+    classDef endpoint fill:#a6e3a1,stroke:#313244,stroke-width:2px,color:#11111b,font-family:monospace,rx:5,ry:5
+
+    Root((LLMate Endpoints)):::root
+    
+    Root --> Text:::category
+    Text --> T1["/api/v1/chat"]:::endpoint
+    Text --> T2["/api/v1/chat/stream"]:::endpoint
+    
+    Root --> Audio:::category
+    Audio --> A1["/api/v1/audio/transcribe (Whisper)"]:::endpoint
+    Audio --> A2["/api/v1/audio/tts (TTS-1)"]:::endpoint
+    
+    Root --> Vision:::category
+    Vision --> V1["/api/v1/images/generate (DALL-E)"]:::endpoint
+    
+    Root --> Safety:::category
+    Safety --> S1["/api/v1/moderation (OpenAI Mod)"]:::endpoint
+    
+    Root --> Vectors:::category
+    Vectors --> Vec1["/api/v1/embed (nomic, ada)"]:::endpoint
 ```
 
 The system dynamically queries the provider's `capabilities()` (e.g., `IMAGE_GENERATION`, `AUDIO_TTS`) before dispatching requests, immediately failing fast with a 400 Bad Request if the target provider doesn't support the requested modality.

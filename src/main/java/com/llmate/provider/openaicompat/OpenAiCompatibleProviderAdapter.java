@@ -88,7 +88,13 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
               done = "stop".equalsIgnoreCase(chunk.getResult().getMetadata().getFinishReason());
             }
           }
-          return new LlmStreamChunk(streamId, providerId(), request.getModel(), delta, done, null);
+          return LlmStreamChunk.builder()
+                  .id(streamId)
+                  .provider(providerId())
+                  .model(request.getModel())
+                  .deltaContent(delta)
+                  .finished(done)
+                  .build();
         })
         .onErrorMap(this::mapException);
   }
