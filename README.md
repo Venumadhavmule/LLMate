@@ -4,10 +4,13 @@
 
 Stop juggling SDKs. LLMate is a Spring Boot gateway that unifies OpenAI, Anthropic, Google Gemini, Ollama, and 12 more providers behind a single `/api/v1/chat` endpoint. Switch models with a config change. Get automatic fallbacks, retry logic, and Prometheus metrics for free.
 
+*Looking for a UI? Check out the **[LLMate Chat](https://github.com/Venumadhavmule/LLMate-Chat)** companion frontend.*
+
 ---
 
 ## See It In Action
 
+### Backend API
 ```bash
 # One command to ask any model
 curl -X POST http://localhost:8080/api/v1/chat \
@@ -26,6 +29,15 @@ curl -X POST http://localhost:8080/api/v1/chat \
 ```
 
 Change `"fast"` to `"smart"` and the same request routes to Claude. Change it to `"local"` and it hits your local Ollama. Zero code changes.
+
+### Frontend UI
+Prefer a visual interface? Use **[LLMate Chat](https://github.com/Venumadhavmule/LLMate-Chat)** — the official React frontend for this gateway. It supports real-time SSE streaming, theme switching, and multi-model selection out of the box.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://github.com/Venumadhavmule/LLMate-Chat/blob/main/docs/llmate-interface-dark.png?raw=true">
+  <source media="(prefers-color-scheme: light)" srcset="https://github.com/Venumadhavmule/LLMate-Chat/blob/main/docs/llmate-interface-light.png?raw=true">
+  <img alt="LLMate Chat Preview" src="https://github.com/Venumadhavmule/LLMate-Chat/blob/main/docs/llmate-interface-light.png?raw=true" width="600">
+</picture>
 
 ---
 
