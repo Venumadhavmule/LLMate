@@ -1,0 +1,52 @@
+package com.llmate.dto;
+
+import com.llmate.model.LlmChatResponse;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.stream.Collectors;
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class ChatResponseDto {
+    private String id;
+    private String provider;
+    private String model;
+    private String content;
+    private List<ChatMessageDto> choices;
+    private UsageDto usage;
+    private Instant createdAt;
+
+    public static ChatResponseDto from(LlmChatResponse r) {
+        List<ChatMessageDto> choices = r.getChoices().stream()
+                .map(c -> ChatMessageDto.from(c.getMessage()))
+                .collect(Collectors.toList());
+
+        UsageDto usage = r.getUsage() != null
+                ? new UsageDto(r.getUsage().getPromptTokens(),
+                        r.getUsage().getCompletionTokens(),
+                        r.getUsage().getTotalTokens())
+                : null;
+
+        return new ChatResponseDto(
+                r.getId(), r.getProvider(), r.getModel(),
+                r.firstContent(),
+                choices, usage, r.getCreatedAt());
+    }
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class UsageDto {
+        private int promptTokens;
+        private int completionTokens;
+        private int totalTokens;
+    }
+}
