@@ -1,5 +1,6 @@
 package com.llmate.provider.openai;
 
+import com.llmate.provider.ProviderErrorClassifier;
 import com.llmate.exception.LlmAuthException;
 import com.llmate.exception.LlmException;
 import com.llmate.exception.LlmProviderException;
@@ -195,10 +196,10 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
         try {
             org.springframework.ai.image.ImageOptions options = org.springframework.ai.openai.OpenAiImageOptions
                     .builder()
-                    .withModel(request.getModel() != null ? request.getModel() : "dall-e-3")
-                    .withN(request.getN() != null ? request.getN() : 1)
-                    .withWidth(1024)
-                    .withHeight(1024)
+                    .model(request.getModel() != null ? request.getModel() : "dall-e-3")
+                    .n(request.getN() != null ? request.getN() : 1)
+                    .width(1024)
+                    .height(1024)
                     .build();
 
             var prompt = new org.springframework.ai.image.ImagePrompt(request.getPrompt(), options);
@@ -254,13 +255,13 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
             var opts = org.springframework.ai.openai.OpenAiAudioSpeechOptions.builder()
                     .model(request.getModel() != null ? request.getModel() : "tts-1");
             if (request.getVoice() != null)
-                opts.voice(org.springframework.ai.openai.api.OpenAiAudioApi.SpeechRequest.Voice
+                opts.voice(org.springframework.ai.openai.OpenAiAudioSpeechOptions.Voice
                         .valueOf(request.getVoice().toUpperCase())); // Changed to
             // toUpperCase()
             if (request.getSpeed() != null)
-                opts.speed(request.getSpeed().floatValue());
+                opts.speed(request.getSpeed().doubleValue());
 
-            var prompt = new org.springframework.ai.openai.audio.speech.SpeechPrompt(request.getInput(), opts.build());
+            var prompt = new org.springframework.ai.audio.tts.TextToSpeechPrompt(request.getInput(), opts.build());
             var response = speechModel.get().call(prompt);
             byte[] audioBytes = response.getResult().getOutput();
 
@@ -344,34 +345,6 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
     }
 
     private LlmException mapException(String provider, Throwable ex) {
-        String msg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
-
-        Throwable cause = ex;
-        while (cause != null) {
-            if (cause instanceof org.springframework.web.client.HttpStatusCodeException httpEx) {
-                int status = httpEx.getStatusCode().value();
-                String body = httpEx.getResponseBodyAsString();
-
-                if (status == 401 || status == 403) {
-                    return new LlmAuthException(
-                            "[" + provider + "] Authentication failed (HTTP " + status + "): " + body, ex);
-                }
-                if (status == 429) {
-                    return new LlmRateLimitException("[" + provider + "] Rate limit exceeded (HTTP 429): " + body, ex);
-                }
-                return new LlmProviderException(provider, "HTTP " + status + ": " + body, ex);
-            }
-            cause = cause.getCause();
-        }
-
-        if (msg.contains("401") || msg.contains("403") || msg.toLowerCase().contains("unauthorized")
-                || msg.contains("invalid_api_key")) {
-            return new LlmAuthException("[" + provider + "] Authentication failed: " + msg, ex);
-        }
-        if (msg.contains("429") || msg.toLowerCase().contains("rate_limit") || msg.toLowerCase().contains("quota")
-                || msg.toLowerCase().contains("too many requests")) {
-            return new LlmRateLimitException("[" + provider + "] Rate limit exceeded: " + msg, ex);
-        }
-        return new LlmProviderException(provider, msg, ex);
+        return ProviderErrorClassifier.classify(provider, ex);
     }
 }
