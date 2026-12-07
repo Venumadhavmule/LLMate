@@ -523,8 +523,17 @@ Every request/response logs with MDC context:
 
 ## Running Tests
 
+Tests read their configuration from `./config/application.properties` (Spring Boot picks up `./config/` from the working directory). The `config/` directory is git-ignored, so create it from the example file first:
+
 ```bash
-# All tests (no API keys needed — providers disabled in test profile)
+mkdir -p config
+cp src/main/resources/application.properties.example config/application.properties
+```
+
+Edit `config/application.properties` if needed (no real API keys are required for the tests), then run:
+
+```bash
+# All tests
 mvn test
 
 # Specific test class
