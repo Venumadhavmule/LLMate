@@ -2,6 +2,9 @@
 # LLMate .gitignore
 # ==============================================================
 
+# springboot test config
+config/
+
 # --- Build ---
 target/
 !.mvn/wrapper/maven-wrapper.jar
