@@ -3,6 +3,7 @@ package com.llmate.provider.ollama;
 import com.llmate.exception.LlmProviderException;
 import com.llmate.model.*;
 import com.llmate.provider.LlmProviderAdapter;
+import com.llmate.provider.ProviderErrorClassifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -14,7 +15,7 @@ import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.embedding.EmbeddingRequest;
 import org.springframework.ai.ollama.OllamaChatModel;
 import org.springframework.ai.ollama.OllamaEmbeddingModel;
-import org.springframework.ai.ollama.api.OllamaOptions;
+import org.springframework.ai.ollama.api.OllamaChatOptions;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
@@ -100,8 +101,7 @@ public class OllamaProviderAdapter implements LlmProviderAdapter {
             return mapResponse(request, response);
         } catch (Exception ex) {
             log.error("Ollama chat error: {}", ex.getMessage());
-            throw new LlmProviderException("ollama",
-                    "Ollama error — is ollama running at " + baseUrl + "? " + ex.getMessage(), ex);
+            throw ProviderErrorClassifier.classify("ollama", ex);
         }
     }
 
@@ -142,7 +142,7 @@ public class OllamaProviderAdapter implements LlmProviderAdapter {
         log.debug("Ollama > embed model={} inputs={}", model, request.getInputs().size());
         try {
             EmbeddingRequest req = new EmbeddingRequest(request.getInputs(),
-                    OllamaOptions.builder().model(request.getModel()).build());
+                    org.springframework.ai.ollama.api.OllamaEmbeddingOptions.builder().model(request.getModel()).build());
             var response = embeddingModel.call(req);
 
             List<float[]> vectors = response.getResults().stream()
@@ -157,10 +157,8 @@ public class OllamaProviderAdapter implements LlmProviderAdapter {
             log.debug("Ollama [OK] embed vectors={}", vectors.size());
             return new LlmEmbeddingResponse("ollama", model, vectors, LlmUsage.empty());
         } catch (Exception ex) {
-            throw new LlmProviderException("ollama",
-                    "Ollama embed error — is ollama running? Pull the model first: ollama pull "
-                            + model + " | " + ex.getMessage(),
-                    ex);
+            log.warn("Ollama embed failed (is ollama running? pull the model first: ollama pull {})", model);
+            throw ProviderErrorClassifier.classify("ollama", ex);
         }
     }
 
@@ -190,7 +188,7 @@ public class OllamaProviderAdapter implements LlmProviderAdapter {
                 default -> new UserMessage(m.getContent());
             });
         }
-        OllamaOptions.Builder opts = OllamaOptions.builder()
+        OllamaChatOptions.Builder opts = OllamaChatOptions.builder()
                 .model(req.getModel());
         if (req.getTemperature() != null)
             opts.temperature(req.getTemperature());

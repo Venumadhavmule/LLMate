@@ -1,10 +1,13 @@
 package com.llmate.exception;
 
+import java.time.Duration;
+
 /**
  * Base exception for all LLMate errors.
  * All provider, routing, and gateway errors extend this class.
  */
 public class LlmException extends RuntimeException {
+
     private final LlmErrorCode errorCode;
 
     public LlmException(LlmErrorCode errorCode, String message) {
@@ -27,5 +30,31 @@ public class LlmException extends RuntimeException {
 
     public LlmErrorCode getErrorCode() {
         return errorCode;
+    }
+
+    /** Classification used by the retry / fallback decisions. */
+    public LlmFailureKind failureKind() {
+        return switch (errorCode) {
+            case LLM_AUTH_FAILED -> LlmFailureKind.AUTHENTICATION;
+            case LLM_PERMISSION_DENIED -> LlmFailureKind.PERMISSION_DENIED;
+            case LLM_RATE_LIMIT -> LlmFailureKind.RATE_LIMIT;
+            case LLM_BAD_REQUEST -> LlmFailureKind.BAD_REQUEST;
+            case LLM_CONTEXT_WINDOW -> LlmFailureKind.CONTEXT_WINDOW_EXCEEDED;
+            case LLM_CONTENT_POLICY -> LlmFailureKind.CONTENT_POLICY;
+            case LLM_PROVIDER_NOT_FOUND -> LlmFailureKind.NOT_FOUND;
+            case LLM_TIMEOUT -> LlmFailureKind.TIMEOUT;
+            case LLM_UNAVAILABLE -> LlmFailureKind.SERVICE_UNAVAILABLE;
+            default -> LlmFailureKind.UNKNOWN;
+        };
+    }
+
+    /** HTTP status reported by the provider, or -1 when unknown. */
+    public int upstreamStatus() {
+        return -1;
+    }
+
+    /** Provider supplied {@code Retry-After}, or {@code null}. */
+    public Duration retryAfter() {
+        return null;
     }
 }

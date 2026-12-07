@@ -5,13 +5,6 @@
          https://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
-    <parent>
-        <groupId>org.springframework.boot</groupId>
-        <artifactId>spring-boot-starter-parent</artifactId>
-        <version>3.3.4</version>
-        <relativePath/>
-    </parent>
-
     <groupId>com.llmate</groupId>
     <artifactId>llmate.com</artifactId>
     <version>1.0.0</version>
@@ -24,8 +17,9 @@
     </description>
 
     <properties>
-        <java.version>21</java.version>
-        <spring-ai.version>1.0.0-M6</spring-ai.version>
+        <java.version>25</java.version>
+        <spring-boot.version>4.2.0</spring-boot.version>
+        <spring-ai.version>2.1.0</spring-ai.version>
         <resilience4j.version>2.2.0</resilience4j.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     </properties>
@@ -33,6 +27,14 @@
         <!-- Spring AI BOM (Version Management Done Correctly) -->
     <dependencyManagement>
         <dependencies>
+            <!-- Spring Boot BOM (replaces spring-boot-starter-parent) -->
+            <dependency>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-dependencies</artifactId>
+                <version>${spring-boot.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
             <dependency>
                 <groupId>org.springframework.ai</groupId>
                 <artifactId>spring-ai-bom</artifactId>
@@ -67,35 +69,31 @@
         <!-- Spring AI — Provider Integrations              -->
         <!-- ══════════════════════════════════════════════ -->
 
-        <!-- OpenAI: gpt-4o, gpt-4o-mini, text-embedding-3-small ... --><!-- Source: https://mvnrepository.com/artifact/org.springframework.ai/spring-ai-openai-spring-boot-starter -->
+        <!-- OpenAI: gpt-4o, gpt-4o-mini, text-embedding-3-small ... --><!-- Source: https://mvnrepository.com/artifact/org.springframework.ai/spring-ai-starter-model-openai -->
 		<dependency>
 		    <groupId>org.springframework.ai</groupId>
-		    <artifactId>spring-ai-openai-spring-boot-starter</artifactId>
-		    <version>1.0.0-M6</version>
+		    <artifactId>spring-ai-starter-model-openai</artifactId>
 		    <scope>compile</scope>
 		</dependency>
 
         <!-- Anthropic: claude-3-5-sonnet, claude-3-opus, claude-3-haiku ... -->
 		<dependency>
 		    <groupId>org.springframework.ai</groupId>
-		    <artifactId>spring-ai-anthropic-spring-boot-starter</artifactId>
-		    <version>1.0.0-M6</version>
+		    <artifactId>spring-ai-starter-model-anthropic</artifactId>
 		    <scope>compile</scope>
 		</dependency>
 
         <!-- Ollama: llama3.2, mistral, phi3, gemma2, nomic-embed-text ... (local, free) -->
 		<dependency>
 		    <groupId>org.springframework.ai</groupId>
-		    <artifactId>spring-ai-ollama-spring-boot-starter</artifactId>
-		    <version>1.0.0-M6</version>
+		    <artifactId>spring-ai-starter-model-ollama</artifactId>
 		    <scope>compile</scope>
 		</dependency>
 
         <!-- Mistral AI: mistral-large-latest, mistral-small-latest, codestral-latest ... -->
 		<dependency>
 		    <groupId>org.springframework.ai</groupId>
-		    <artifactId>spring-ai-mistral-ai-spring-boot-starter</artifactId>
-		    <version>1.0.0-M6</version>
+		    <artifactId>spring-ai-starter-model-mistral-ai</artifactId>
 		    <scope>compile</scope>
 		</dependency>
 
@@ -112,13 +110,7 @@
         <!-- ══════════════════════════════════════════════ -->
         <dependency>
             <groupId>org.springframework.ai</groupId>
-            <artifactId>spring-ai-pgvector-store-spring-boot-starter</artifactId>
-            <version>${spring-ai.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>org.springframework.ai</groupId>
-            <artifactId>spring-ai-spring-boot-autoconfigure</artifactId>
-            <version>${spring-ai.version}</version>
+            <artifactId>spring-ai-starter-vector-store-pgvector</artifactId>
         </dependency>
 
         <!-- ══════════════════════════════════════════════ -->
@@ -176,6 +168,16 @@
             <scope>test</scope>
         </dependency>
         <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-resttestclient</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-restclient</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <groupId>io.projectreactor</groupId>
             <artifactId>reactor-test</artifactId>
             <scope>test</scope>
@@ -189,6 +191,14 @@
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+                <version>${spring-boot.version}</version>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>repackage</goal>
+                        </goals>
+                    </execution>
+                </executions>
                 <configuration>
                     <classifier>exec</classifier>
                     <excludes>
@@ -202,8 +212,24 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.16.0</version>
                 <configuration>
-                    <release>21</release>
+                    <release>25</release>
+                    <parameters>true</parameters>
+                    <annotationProcessorPaths>
+                        <path>
+                            <groupId>org.projectlombok</groupId>
+                            <artifactId>lombok</artifactId>
+                        </path>
+                    </annotationProcessorPaths>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <!-- Silence JDK 21+ warnings: Mockito/ByteBuddy dynamic agent, Netty native access, CDS -->
+                    <argLine>-XX:+EnableDynamicAgentLoading --enable-native-access=ALL-UNNAMED -Xshare:off</argLine>
                 </configuration>
             </plugin>
         </plugins>

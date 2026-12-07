@@ -7,7 +7,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.resttestclient.TestRestTemplate;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -26,6 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * - Core beans are wired up
  * - REST endpoints respond with expected HTTP status codes
  */
+@org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @TestPropertySource(properties = {
         // Disable all providers — no real API calls in tests
@@ -39,6 +40,9 @@ import static org.assertj.core.api.Assertions.assertThat;
         "spring.ai.anthropic.api-key=test-key-anthropic",
         "spring.ai.ollama.base-url=http://localhost:19999",
         "spring.ai.mistralai.api-key=test-key-mistral",
+
+        // No database in tests (JDBC is on the classpath via the pgvector starter)
+        "spring.autoconfigure.exclude=org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration",
 
         // Silence startup logs in tests
         "logging.level.com.llmate=WARN",
@@ -109,14 +113,14 @@ class LLMateApplicationTests {
     }
 
     @Test
-    @DisplayName("POST /api/v1/chat returns 400 when no provider found")
+    @DisplayName("POST /api/v1/chat returns 404 when no provider found")
     void chatReturnsErrorWhenNoProviderFound() {
         var body = Map.of(
                 "model", "fast",
                 "messages", new Object[] { Map.of("role", "user", "content", "Hello!") });
         ResponseEntity<Map> response = rest.postForEntity(
                 "http://localhost:" + port + "/api/v1/chat", body, Map.class);
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
         assertThat(response.getBody()).containsKey("error");
     }
 
