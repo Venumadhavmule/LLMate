@@ -225,6 +225,11 @@ public class RoutingMetrics {
         }
     }
 
+    /** A call routed by an auto (semantic) router: its name and the route chosen ({@code default} or {@code error} when none). */
+    public void autoRoute(String router, String route) {
+        count("llmate.router.auto", "router", router, "route", route);
+    }
+
     /** A call routed by the complexity router, per tier ({@code llmate.router.complexity}). */
     public void complexity(String tier) {
         count("llmate.router.complexity", "tier", tier);

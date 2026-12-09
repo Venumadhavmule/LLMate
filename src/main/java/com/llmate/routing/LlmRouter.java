@@ -88,6 +88,10 @@ public class LlmRouter {
     /** Logs malformed chain entries at startup; with {@code strict-resolution=true} refuses to start. */
     @jakarta.annotation.PostConstruct
     void validateAtStartup() {
+        props.getRouting().getQualityRouters().keySet().forEach(this::qualityRouterFor);
+        if (props.getRouting().isLar1()) {
+            Lar1.checkThresholds(props.getRouting());
+        }
         List<String> problems = validateChains();
         problems.forEach(p -> log.warn("LLMate routing config: {}", p));
         if (!problems.isEmpty() && props.getRouting().isStrictResolution()) {
@@ -257,6 +261,29 @@ public class LlmRouter {
             }
         }
         var routing = props.getRouting();
+        if (request.getProvider() == null && request.getModel() != null && !routing.getAutoRouters().isEmpty()) {
+            AutoRouter auto = autoRouterFor(request.getModel());
+            if (auto != null) {
+                var d = auto.route(ComplexityRouter.lastUserText(request));
+                log.debug("Router [auto '{}']: route={} score={} -> {}{}", auto.name(), d.route(), d.score(), d.model(),
+                        d.failed() ? " (embedding failed, default model)" : "");
+                var l = autoListener;
+                if (l != null) {
+                    l.accept(auto.name(), d.failed() ? "error" : d.route() == null ? "default" : d.route());
+                }
+                if (d.model() == null || d.model().isBlank()) {
+                    throw new com.llmate.exception.LlmException(com.llmate.exception.LlmErrorCode.LLM_BAD_REQUEST,
+                            "Auto router '" + auto.name() + "' matched no route and has no default-model");
+                }
+                return request.withProviderAndModel(null, d.model().trim());
+            }
+        }
+        if (request.getProvider() == null && request.getModel() != null && !routing.getQualityRouters().isEmpty()) {
+            QualityRouter quality = qualityRouterFor(request.getModel());
+            if (quality != null) {
+                return routeByQuality(request, quality, routing);
+            }
+        }
         if (!routing.isComplexityEnabled() || request.getProvider() != null || request.getModel() == null
                 || !request.getModel().equalsIgnoreCase(routing.getComplexityModel())) {
             return request;
@@ -394,6 +421,104 @@ public class LlmRouter {
         return tier;
     }
 
+    private final java.util.Map<String, QualityRouter> qualityRouters = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private QualityRouter qualityRouterFor(String model) {
+        for (var e : props.getRouting().getQualityRouters().entrySet()) {
+            if (e.getKey().equalsIgnoreCase(model)) {
+                return qualityRouters.computeIfAbsent(e.getKey().toLowerCase(java.util.Locale.ROOT), k -> buildQualityRouter(e.getKey(), e.getValue()));
+            }
+        }
+        return null;
+    }
+
+    /** The candidates are the first model-list entry of each available model that declares a {@code quality-tier}. */
+    private QualityRouter buildQualityRouter(String name, LlmateProperties.RoutingConfig.QualityRouterConfig c) {
+        List<QualityRouter.Candidate> cands = new java.util.ArrayList<>();
+        List<String> missing = new java.util.ArrayList<>();
+        for (String m : c.getAvailableModels()) {
+            var entry = props.getModelList().stream()
+                    .filter(x -> m.equalsIgnoreCase(x.getName()) && x.getQualityTier() != null).findFirst();
+            if (entry.isEmpty()) {
+                missing.add(m);
+                continue;
+            }
+            var x = entry.get();
+            cands.add(new QualityRouter.Candidate(m, x.getQualityTier(), x.getRoutingKeywords(), x.getRoutingOrder(),
+                    x.getInputCostPerMillion() != null ? x.getInputCostPerMillion() : x.getCostPerMillionTokens()));
+        }
+        if (!missing.isEmpty()) {
+            throw new IllegalStateException("quality router '" + name + "': available-models without a model-list entry that sets "
+                    + "quality-tier: " + missing);
+        }
+        return new QualityRouter(name, c.getDefaultModel(), c.getComplexityToQuality(), cands);
+    }
+
+    private LlmChatRequest routeByQuality(LlmChatRequest request, QualityRouter q, LlmateProperties.RoutingConfig routing) {
+        String user = ComplexityRouter.lastUserText(request);
+        if (user.isBlank()) {
+            if (q.defaultModel() == null) {
+                throw new com.llmate.exception.LlmException(com.llmate.exception.LlmErrorCode.LLM_BAD_REQUEST,
+                        "Quality router '" + q.name() + "': no user message and no default-model");
+            }
+            return request.withProviderAndModel(null, q.defaultModel());
+        }
+        var kw = q.keywordOverride(user);
+        if (kw.isPresent()) {
+            log.debug("Router [quality '{}']: keyword '{}' -> {}", q.name(), kw.get().keyword(), kw.get().model());
+            return request.withProviderAndModel(null, kw.get().model());
+        }
+        ComplexityRouter.Tier tier = classifyComplexity(request, ComplexityRouter.lastUserTexts(request, routing.getComplexityLastMessages()), routing);
+        Integer quality = q.qualityOf(tier);
+        if (quality == null) {
+            throw new com.llmate.exception.LlmException(com.llmate.exception.LlmErrorCode.LLM_BAD_REQUEST,
+                    "Quality router '" + q.name() + "': complexity tier '" + tier.name().toLowerCase(java.util.Locale.ROOT)
+                            + "' is not in complexity-to-quality");
+        }
+        String model = q.modelForTier(quality);
+        if (model == null) {
+            throw new com.llmate.exception.LlmException(com.llmate.exception.LlmErrorCode.LLM_BAD_REQUEST,
+                    "Quality router '" + q.name() + "': no model for quality tier " + quality + " and no default-model");
+        }
+        log.debug("Router [quality '{}']: {} -> quality {} -> {}", q.name(), tier, quality, model);
+        return request.withProviderAndModel(null, model);
+    }
+
+    private volatile AutoRouter.Embedder embedder;
+    private volatile java.util.function.BiConsumer<String, String> autoListener;
+    private final java.util.Map<String, AutoRouter> autoRouters = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** The embedding call of the auto routers (set by the gateway, which routes it like any embedding). */
+    public void setEmbedder(AutoRouter.Embedder e) {
+        this.embedder = e;
+    }
+
+    /** Called with (router name, route or {@code default} / {@code error}) each time an auto router routes a call. */
+    public void setAutoRouteListener(java.util.function.BiConsumer<String, String> l) {
+        this.autoListener = l;
+    }
+
+    private AutoRouter autoRouterFor(String model) {
+        for (var e : props.getRouting().getAutoRouters().entrySet()) {
+            if (e.getKey().equalsIgnoreCase(model)) {
+                return autoRouters.computeIfAbsent(e.getKey().toLowerCase(java.util.Locale.ROOT), k -> {
+                    var c = e.getValue();
+                    return new AutoRouter(e.getKey(), c.getEmbeddingModel(), c.getDefaultModel(), c.getMaxInputChars(),
+                            c.getRoutes().stream().map(r -> new AutoRouter.Route(r.getTarget(), r.getUtterances(),
+                                    r.getThreshold())).toList(),
+                            (m, texts) -> {
+                                var emb = embedder;
+                                if (emb == null) {
+                                    throw new IllegalStateException("no embedder wired");
+                                }
+                                return emb.embed(m, texts);
+                            });
+                });
+            }
+        }
+        return null;
+    }
+
     private volatile java.util.function.Consumer<String> complexityListener;
     private volatile java.util.function.Function<String, String> complexityClassifier;
 
@@ -512,7 +637,13 @@ public class LlmRouter {
 
     /** Request tags, else the configured default tags (lower case). */
     public Set<String> effectiveTags(LlmChatRequest request) {
-        return withDefaultTags(routable(requestTags(request)));
+        Set<String> tags = withDefaultTags(routable(requestTags(request)));
+        if (props.getRouting().isLar1()) {
+            tags = new HashSet<>(tags);
+            tags.add(Lar1.TAG_PREFIX + Lar1.classify(request.getProviderOptions() == null ? null
+                    : request.getProviderOptions().get("lar1"), props.getRouting()));
+        }
+        return tags;
     }
 
     /**

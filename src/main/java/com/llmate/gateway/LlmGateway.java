@@ -212,6 +212,8 @@ public class LlmGateway {
         this.cooldowns.setCooldownListener(metrics::cooldown);
         router.setComplexityListener(metrics::complexity);
         router.setComplexityClassifier(this::classifyComplexity);
+        router.setEmbedder((model, texts) -> embed(com.llmate.model.LlmEmbeddingRequest.of(null, model, texts)).getEmbeddings());
+        router.setAutoRouteListener(metrics::autoRoute);
         this.responseCache = props.getCache().isEnabled()
                 ? new com.llmate.cache.InMemoryResponseCache<LlmChatResponse>(props.getCache().getMaxEntries(),
                         System::currentTimeMillis, LlmChatResponse::copy)

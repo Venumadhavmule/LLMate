@@ -270,6 +270,18 @@ public class LlmateProperties {
         public void setNumRetries(Integer v) { this.numRetries = v; }
         /** Separate prices per million tokens (LiteLLM {@code input_cost_per_token} x 1e6); win over {@code cost-per-million-tokens} and the catalogue for the response cost. */
         private Double inputCostPerMillion;
+        /** Quality tier of this deployment for a quality router (LiteLLM {@code litellm_routing_preferences.quality_tier}); higher = more capable. */
+        private Integer qualityTier;
+        /** Keywords that, found in the user message, send the request to this deployment's group (LiteLLM {@code litellm_routing_preferences.keywords}). */
+        private java.util.List<String> routingKeywords = new java.util.ArrayList<>();
+        /** Tie-break between models of one quality tier, lower wins (LiteLLM {@code litellm_routing_preferences.order}). */
+        private Integer routingOrder;
+        public Integer getQualityTier() { return qualityTier; }
+        public void setQualityTier(Integer v) { this.qualityTier = v; }
+        public java.util.List<String> getRoutingKeywords() { return routingKeywords; }
+        public void setRoutingKeywords(java.util.List<String> v) { this.routingKeywords = v == null ? new java.util.ArrayList<>() : v; }
+        public Integer getRoutingOrder() { return routingOrder; }
+        public void setRoutingOrder(Integer v) { this.routingOrder = v; }
         /** Price per million cached prompt tokens read / written (LiteLLM {@code cache_read_input_token_cost} x 1e6); absent: billed at the input price. */
         private Double cacheReadCostPerMillion;
         private Double cacheWriteCostPerMillion;
@@ -836,6 +848,27 @@ public class LlmateProperties {
         private boolean complexitySessionAffinity = false;
         /** Idle TTL of the tier pin, refreshed on use (LiteLLM {@code session_affinity_ttl_seconds}, default 3600 s). */
         private java.time.Duration complexitySessionAffinityTtl = java.time.Duration.ofHours(1);
+        /**
+         * LAR-1 routing (LiteLLM {@code routing_strategy: lar1}): a chat request is routed by the agent confidence in
+         * {@code providerOptions.lar1} ({@code confidence} 0..1, {@code evidence[]}, {@code time}) to the deployments tagged
+         * {@code lar1:cloud-smart}, {@code lar1:cloud-fast}, {@code lar1:local} or {@code lar1:deep} (LiteLLM {@code model_info.type}).
+         * No deployment of that type: the normal pick (LiteLLM takes the first healthy one). Off by default.
+         */
+        private boolean lar1 = false;
+        /** Confidence below this is {@code cloud-smart} (LiteLLM {@code confidence_threshold_low}, default 0.3). */
+        private double lar1ConfidenceThresholdLow = 0.3;
+        /** Confidence below this is {@code cloud-fast} (LiteLLM {@code confidence_threshold_medium}, default 0.5). */
+        private double lar1ConfidenceThresholdMedium = 0.5;
+        /** Confidence below this is {@code local}, from it {@code deep} (LiteLLM {@code confidence_threshold_high}, default 0.7). */
+        private double lar1ConfidenceThresholdHigh = 0.7;
+        public boolean isLar1() { return lar1; }
+        public void setLar1(boolean v) { this.lar1 = v; }
+        public double getLar1ConfidenceThresholdLow() { return lar1ConfidenceThresholdLow; }
+        public void setLar1ConfidenceThresholdLow(double v) { this.lar1ConfidenceThresholdLow = v; }
+        public double getLar1ConfidenceThresholdMedium() { return lar1ConfidenceThresholdMedium; }
+        public void setLar1ConfidenceThresholdMedium(double v) { this.lar1ConfidenceThresholdMedium = v; }
+        public double getLar1ConfidenceThresholdHigh() { return lar1ConfidenceThresholdHigh; }
+        public void setLar1ConfidenceThresholdHigh(double v) { this.lar1ConfidenceThresholdHigh = v; }
         public boolean isComplexityStallEscalation() { return complexityStallEscalation; }
         public void setComplexityStallEscalation(boolean v) { this.complexityStallEscalation = v; }
         public int getComplexityStallWindow() { return complexityStallWindow; }
@@ -846,6 +879,63 @@ public class LlmateProperties {
         public void setComplexitySessionAffinity(boolean v) { this.complexitySessionAffinity = v; }
         public java.time.Duration getComplexitySessionAffinityTtl() { return complexitySessionAffinityTtl; }
         public void setComplexitySessionAffinityTtl(java.time.Duration v) { this.complexitySessionAffinityTtl = v == null || v.isZero() || v.isNegative() ? java.time.Duration.ofHours(1) : v; }
+        /**
+         * Auto (semantic) routers (LiteLLM {@code auto_router}), by name: a chat request whose model equals the name is
+         * embedded and sent to the model of its best matching route, else to the default model.
+         */
+        private Map<String, AutoRouterConfig> autoRouters = new HashMap<>();
+        /**
+         * Quality routers by name (LiteLLM {@code quality_router}): a chat request whose model is the router's name goes to a model
+         * group of {@code available-models} by keyword, else by the quality tier its complexity maps to.
+         */
+        private Map<String, QualityRouterConfig> qualityRouters = new HashMap<>();
+        public Map<String, QualityRouterConfig> getQualityRouters() { return qualityRouters; }
+        public void setQualityRouters(Map<String, QualityRouterConfig> v) { this.qualityRouters = v == null ? new HashMap<>() : v; }
+
+        /** One quality router: LiteLLM {@code available_models}, {@code default_model}, {@code complexity_to_quality}. */
+        public static class QualityRouterConfig {
+            private java.util.List<String> availableModels = new java.util.ArrayList<>();
+            private String defaultModel;
+            private Map<String, Integer> complexityToQuality = new HashMap<>(Map.of("simple", 1, "medium", 2, "complex", 3, "reasoning", 4));
+            public java.util.List<String> getAvailableModels() { return availableModels; }
+            public void setAvailableModels(java.util.List<String> v) { this.availableModels = v == null ? new java.util.ArrayList<>() : v; }
+            public String getDefaultModel() { return defaultModel; }
+            public void setDefaultModel(String v) { this.defaultModel = v; }
+            public Map<String, Integer> getComplexityToQuality() { return complexityToQuality; }
+            public void setComplexityToQuality(Map<String, Integer> v) { this.complexityToQuality = v == null ? new HashMap<>() : v; }
+        }
+
+        public Map<String, AutoRouterConfig> getAutoRouters() { return autoRouters; }
+        public void setAutoRouters(Map<String, AutoRouterConfig> v) { this.autoRouters = v == null ? new HashMap<>() : v; }
+
+        /** One auto router: LiteLLM {@code auto_router_embedding_model}, {@code auto_router_default_model}, {@code max_input_chars}, {@code routes}. */
+        public static class AutoRouterConfig {
+            private String embeddingModel;
+            private String defaultModel;
+            private int maxInputChars = 2000;
+            private java.util.List<AutoRoute> routes = new java.util.ArrayList<>();
+            public String getEmbeddingModel() { return embeddingModel; }
+            public void setEmbeddingModel(String v) { this.embeddingModel = v; }
+            public String getDefaultModel() { return defaultModel; }
+            public void setDefaultModel(String v) { this.defaultModel = v; }
+            public int getMaxInputChars() { return maxInputChars; }
+            public void setMaxInputChars(int v) { this.maxInputChars = v; }
+            public java.util.List<AutoRoute> getRoutes() { return routes; }
+            public void setRoutes(java.util.List<AutoRoute> v) { this.routes = v == null ? new java.util.ArrayList<>() : v; }
+        }
+
+        /** A route of an auto router: {@code target} is the model (group, alias or provider/model) it sends to (LiteLLM route {@code name}). */
+        public static class AutoRoute {
+            private String target;
+            private java.util.List<String> utterances = new java.util.ArrayList<>();
+            private Double threshold;
+            public String getTarget() { return target; }
+            public void setTarget(String v) { this.target = v; }
+            public java.util.List<String> getUtterances() { return utterances; }
+            public void setUtterances(java.util.List<String> v) { this.utterances = v == null ? new java.util.ArrayList<>() : v; }
+            public Double getThreshold() { return threshold; }
+            public void setThreshold(Double v) { this.threshold = v; }
+        }
         /** How many of the last user messages are scored together (default 1). */
         private int complexityLastMessages = 1;
         public Map<String, Integer> getComplexityBoundaries() { return complexityBoundaries; }

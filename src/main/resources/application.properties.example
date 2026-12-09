@@ -321,3 +321,27 @@ management.tracing.sampling.probability=1.0
 #llmate.routing.complexity-stall-escalation=true
 #llmate.routing.complexity-session-affinity=true
 #llmate.routing.complexity-session-affinity-ttl=1h
+
+# Quality router (LiteLLM quality_router): a request for model "auto-quality" goes to the model whose keyword it contains, else to the
+# model group at the quality tier its complexity maps to (simple=1 medium=2 complex=3 reasoning=4; next higher tier, then lower).
+# Each available model group declares on its model-list entry: quality-tier, routing-keywords[], routing-order, input-cost-per-million
+#llmate.routing.quality-routers.auto-quality.available-models=small,mid,big
+#llmate.routing.quality-routers.auto-quality.default-model=mid
+#llmate.routing.quality-routers.auto-quality.complexity-to-quality.simple=1
+
+# LAR-1 routing (LiteLLM routing_strategy lar1): providerOptions.lar1 {confidence, evidence[], time} picks a deployment type;
+# deployments declare it with the tag lar1:cloud-smart | lar1:cloud-fast | lar1:local | lar1:deep (none of the type: normal pick)
+#llmate.routing.lar1=true
+#llmate.routing.lar1-confidence-threshold-low=0.3
+#llmate.routing.lar1-confidence-threshold-medium=0.5
+#llmate.routing.lar1-confidence-threshold-high=0.7
+
+# =========================================================
+# Auto (semantic) router (LiteLLM auto_router): model "smart" goes to the route whose utterances are closest
+# =========================================================
+#llmate.routing.auto-routers.smart.embedding-model=openai/text-embedding-3-small
+#llmate.routing.auto-routers.smart.default-model=openai/gpt-4o-mini
+#llmate.routing.auto-routers.smart.routes[0].target=openai/gpt-4o
+#llmate.routing.auto-routers.smart.routes[0].utterances[0]=write a function that parses a csv file
+#llmate.routing.auto-routers.smart.routes[0].utterances[1]=debug this stack trace
+#llmate.routing.auto-routers.smart.routes[0].threshold=0.5
