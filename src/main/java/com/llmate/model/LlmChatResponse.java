@@ -42,16 +42,26 @@ public class LlmChatResponse {
     private List<java.util.Map<String, String>> candidates;
     /** Selection strategy of the group at pick time (opt-in routing summary); null otherwise. */
     private String strategy;
+    /** Complexity router only: baseline cost (hardest tier's priciest model) minus {@code cost}; null otherwise. */
+    private Double savings;
 
     public LlmChatResponse(String id, String provider, String model, List<LlmChoice> choices,
             LlmUsage usage, Instant createdAt) {
         this(id, provider, model, choices, usage, createdAt, null, 0, 0, null, null, null, null, false, null, null, null);
     }
 
+    public LlmChatResponse(String id, String provider, String model, List<LlmChoice> choices, LlmUsage usage,
+            Instant createdAt, String servedBy, int fallbackDepth, int retries, List<String> attempted, Double cost,
+            String modelGroup, Long durationMs, boolean cacheHit, String cacheKey,
+            List<java.util.Map<String, String>> candidates, String strategy) {
+        this(id, provider, model, choices, usage, createdAt, servedBy, fallbackDepth, retries, attempted, cost,
+                modelGroup, durationMs, cacheHit, cacheKey, candidates, strategy, null);
+    }
+
     /** Shallow copy (choices / usage shared: treated as immutable once built). */
     public LlmChatResponse copy() {
         return new LlmChatResponse(id, provider, model, choices, usage, createdAt, servedBy, fallbackDepth, retries,
-                attempted, cost, modelGroup, durationMs, cacheHit, cacheKey, candidates, strategy);
+                attempted, cost, modelGroup, durationMs, cacheHit, cacheKey, candidates, strategy, savings);
     }
 
     public String firstContent() {

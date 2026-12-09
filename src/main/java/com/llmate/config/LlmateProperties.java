@@ -793,6 +793,59 @@ public class LlmateProperties {
         private Map<String, Integer> complexityBoundaries = new HashMap<>();
         /** Tier name to keywords: a prompt containing one is at least that tier (LiteLLM {@code KeywordTierRule}). */
         private Map<String, java.util.List<String>> complexityKeywordRules = new HashMap<>();
+        /**
+         * {@code legacy} (default): the integer keyword scorer. {@code weighted}: LiteLLM's {@code classifier_type: heuristic}
+         * scorer (seven weighted dimensions, float score, boundaries 0.15 / 0.35 / 0.60), configured by
+         * {@code complexity-dimension-weights}, {@code complexity-score-boundaries} and
+         * {@code complexity-reasoning-override-min-score}.
+         */
+        private String complexityScorer = "legacy";
+        /** Weighted scorer: weight by LiteLLM dimension name ({@code tokenCount}, {@code codePresence}, ...); missing = LiteLLM default. */
+        private Map<String, Double> complexityDimensionWeights = new HashMap<>();
+        /** Weighted scorer: {@code simple-medium} / {@code medium-complex} / {@code complex-reasoning} score boundaries (LiteLLM {@code tier_boundaries}). */
+        private Map<String, Double> complexityScoreBoundaries = new HashMap<>();
+        /** Weighted scorer: score a request needs before two reasoning markers promote it to reasoning (LiteLLM {@code reasoning_override_min_score}); null = the simple-medium boundary. */
+        private Double complexityReasoningOverrideMinScore;
+        public String getComplexityScorer() { return complexityScorer; }
+        public void setComplexityScorer(String v) { this.complexityScorer = v == null ? "legacy" : v; }
+        public Map<String, Double> getComplexityDimensionWeights() { return complexityDimensionWeights; }
+        public void setComplexityDimensionWeights(Map<String, Double> v) { this.complexityDimensionWeights = v == null ? new HashMap<>() : v; }
+        public Map<String, Double> getComplexityScoreBoundaries() { return complexityScoreBoundaries; }
+        public void setComplexityScoreBoundaries(Map<String, Double> v) { this.complexityScoreBoundaries = v == null ? new HashMap<>() : v; }
+        public Double getComplexityReasoningOverrideMinScore() { return complexityReasoningOverrideMinScore; }
+        public void setComplexityReasoningOverrideMinScore(Double v) { this.complexityReasoningOverrideMinScore = v; }
+        /**
+         * Modality gate (LiteLLM {@code modality_routing}): a request with images or audio whose tier model is declared
+         * without that capability (catalogue or deployment override; unmapped models stay routable) goes to the nearest
+         * higher tier whose model has it, then {@code complexity-default-model}, else a 400.
+         */
+        private boolean complexityModalityRouting = false;
+        /** Fallback model of the modality gate (LiteLLM {@code default_model}); unset = none. */
+        private String complexityDefaultModel;
+        public boolean isComplexityModalityRouting() { return complexityModalityRouting; }
+        public void setComplexityModalityRouting(boolean v) { this.complexityModalityRouting = v; }
+        public String getComplexityDefaultModel() { return complexityDefaultModel; }
+        public void setComplexityDefaultModel(String v) { this.complexityDefaultModel = v; }
+        /** Stall escalation (LiteLLM {@code stall_escalation_enabled}): a stuck task moves one tier up. Off by default. */
+        private boolean complexityStallEscalation = false;
+        /** How many of the assistant's latest tool calls the stall detector looks at (LiteLLM {@code stall_escalation_window}, default 6). */
+        private int complexityStallWindow = 6;
+        /** Repeats of the newest tool call within the window that make a stall (LiteLLM {@code stall_escalation_repeat_threshold}, default 3). */
+        private int complexityStallRepeatThreshold = 3;
+        /** Pin the tier chosen on a session's first turn ({@code providerOptions.session_id}) for its later turns (LiteLLM {@code session_affinity}). Off by default. */
+        private boolean complexitySessionAffinity = false;
+        /** Idle TTL of the tier pin, refreshed on use (LiteLLM {@code session_affinity_ttl_seconds}, default 3600 s). */
+        private java.time.Duration complexitySessionAffinityTtl = java.time.Duration.ofHours(1);
+        public boolean isComplexityStallEscalation() { return complexityStallEscalation; }
+        public void setComplexityStallEscalation(boolean v) { this.complexityStallEscalation = v; }
+        public int getComplexityStallWindow() { return complexityStallWindow; }
+        public void setComplexityStallWindow(int v) { this.complexityStallWindow = Math.max(1, v); }
+        public int getComplexityStallRepeatThreshold() { return complexityStallRepeatThreshold; }
+        public void setComplexityStallRepeatThreshold(int v) { this.complexityStallRepeatThreshold = Math.max(2, v); }
+        public boolean isComplexitySessionAffinity() { return complexitySessionAffinity; }
+        public void setComplexitySessionAffinity(boolean v) { this.complexitySessionAffinity = v; }
+        public java.time.Duration getComplexitySessionAffinityTtl() { return complexitySessionAffinityTtl; }
+        public void setComplexitySessionAffinityTtl(java.time.Duration v) { this.complexitySessionAffinityTtl = v == null || v.isZero() || v.isNegative() ? java.time.Duration.ofHours(1) : v; }
         /** How many of the last user messages are scored together (default 1). */
         private int complexityLastMessages = 1;
         public Map<String, Integer> getComplexityBoundaries() { return complexityBoundaries; }
@@ -803,9 +856,24 @@ public class LlmateProperties {
         private Map<String, java.util.List<String>> complexityKeywords = new HashMap<>();
         /** Integer scoring weights by dimension ({@code code}, {@code reasoning}, {@code multistep}, {@code simple}). */
         private Map<String, Integer> complexityWeights = new HashMap<>();
-        /** {@code heuristic} (default) or {@code llm}: ask {@code complexity-classifier-model} for the tier, heuristic on failure. */
+        /**
+         * {@code heuristic} (default), {@code llm}, {@code heuristic-first} or {@code hybrid}. {@code llm} asks
+         * {@code complexity-classifier-model} for the tier (heuristic on failure). {@code heuristic-first} and {@code hybrid}
+         * score locally with the weighted scorer and ask the classifier only when the local verdict is not decided:
+         * {@code heuristic-first} when the tier is above {@code complexity-heuristic-first-max-tier}, {@code hybrid} when
+         * the score is within {@code complexity-hybrid-boundary-margin} of a boundary; both when no dimension fired or the
+         * request has images (LiteLLM {@code classifier_type}).
+         */
         private String complexityClassifier = "heuristic";
         private String complexityClassifierModel;
+        /** {@code heuristic-first}: the highest tier the local scorer decides alone (LiteLLM {@code heuristic_first_max_tier}); unset = always ask. */
+        private String complexityHeuristicFirstMaxTier;
+        /** {@code hybrid}: how close to a boundary a score must be to ask the classifier (LiteLLM {@code hybrid_boundary_margin}); unset = always ask. */
+        private Double complexityHybridBoundaryMargin;
+        public String getComplexityHeuristicFirstMaxTier() { return complexityHeuristicFirstMaxTier; }
+        public void setComplexityHeuristicFirstMaxTier(String v) { this.complexityHeuristicFirstMaxTier = v; }
+        public Double getComplexityHybridBoundaryMargin() { return complexityHybridBoundaryMargin; }
+        public void setComplexityHybridBoundaryMargin(Double v) { this.complexityHybridBoundaryMargin = v; }
         private long complexityClassifierTimeoutMs = 3000;
         public String getComplexityClassifier() { return complexityClassifier; }
         public void setComplexityClassifier(String v) { this.complexityClassifier = v == null ? "heuristic" : v; }

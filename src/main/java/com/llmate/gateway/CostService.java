@@ -44,7 +44,7 @@ final class CostService {
     }
 
     /** The provider-reported cost when the response carried one, else the price-table cost (LiteLLM: response cost first). */
-    private static CostCalculator.Cost computed(double[] price, com.llmate.model.LlmUsage usage) {
+    static CostCalculator.Cost computed(double[] price, com.llmate.model.LlmUsage usage) {
         if (usage != null && usage.getReportedCost() != null) {
             return new CostCalculator.Cost(usage.getReportedCost(), 0);
         }
@@ -138,6 +138,70 @@ final class CostService {
         recordSpend(served, c.total());
         recordRequestSpend(request, c.total());
         return c.total();
+    }
+
+    /** Reference request the baseline is ranked on (LiteLLM {@code savings_baseline}): 20k prompt, 19k cache read, 1k cache write, 1k output. */
+    private static final com.llmate.model.LlmUsage REFERENCE = new com.llmate.model.LlmUsage(20_000, 1_000, 21_000, 19_000, 1_000);
+
+    private volatile java.util.Optional<ProviderResolution> baseline;
+
+    /**
+     * The counterfactual of a complexity-routed call (LiteLLM {@code savings_baseline}): the priciest deployment, on the
+     * reference request, of the hardest configured tier. Resolved once (the model list is fixed at startup); empty when
+     * no complexity tiers are set or nothing in the tier is priced.
+     */
+    java.util.Optional<ProviderResolution> baseline() {
+        var b = baseline;
+        if (b == null) {
+            b = resolveBaseline();
+            baseline = b;
+        }
+        return b;
+    }
+
+    private java.util.Optional<ProviderResolution> resolveBaseline() {
+        String target = com.llmate.routing.ComplexityRouter.modelFor(
+                com.llmate.routing.ComplexityRouter.Tier.REASONING, props.getRouting().getComplexityTiers());
+        if (target == null) {
+            return java.util.Optional.empty();
+        }
+        java.util.List<ProviderResolution> candidates = new java.util.ArrayList<>();
+        if (router.deployments().isGroup(target)) {
+            for (var d : router.deployments().deployments(target)) {
+                candidates.add(new ProviderResolution(null, d.id(), d.model()));
+            }
+        } else if (target.indexOf('/') > 0) {
+            candidates.add(new ProviderResolution(null, target.substring(0, target.indexOf('/')),
+                    target.substring(target.indexOf('/') + 1)));
+        }
+        return candidates.stream()
+                .map(c -> new java.util.AbstractMap.SimpleEntry<>(c, adjusted(c.resolvedProvider(),
+                        CostCalculator.of(router.deployments().price(c).orElse(null), REFERENCE))))
+                .filter(e -> e.getValue() != null && e.getValue().total() > 0)
+                .max(java.util.Comparator.comparingDouble(e -> e.getValue().total()))
+                .map(java.util.Map.Entry::getKey);
+    }
+
+    /**
+     * Savings of a complexity-routed call: what the same usage would have cost on the baseline minus what it cost.
+     * Null when the call was not routed by the complexity router or no baseline is priced; also counted in the
+     * {@code llmate.router.savings} metric.
+     */
+    Double savingsOf(LlmChatRequest request, com.llmate.model.LlmUsage usage, Double actual) {
+        if (request.getComplexityTier() == null || actual == null || usage == null) {
+            return null;
+        }
+        var b = baseline().orElse(null);
+        if (b == null) {
+            return null;
+        }
+        var base = adjusted(b.resolvedProvider(), CostCalculator.of(router.deployments().price(b).orElse(null), usage));
+        if (base == null) {
+            return null;
+        }
+        double saved = base.total() - actual;
+        metrics.savings(request.getComplexityTier(), saved);
+        return saved;
     }
 
     /** Adds the cost of a non-chat call (embedding, image, speech) to the budget windows of the target behind {@code servedBy}. */

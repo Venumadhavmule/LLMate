@@ -295,3 +295,29 @@ spring.ai.chat.observations.include-completion=true
 spring.ai.chat.observations.include-prompt=true
 spring.ai.embedding.observations.include-completion=true
 management.tracing.sampling.probability=1.0
+
+# =========================================================
+# Complexity router (LiteLLM complexity_router): a request for model "auto" goes to the model of its tier
+# =========================================================
+#llmate.routing.complexity-enabled=true
+#llmate.routing.complexity-tiers.simple=openai/gpt-4o-mini
+#llmate.routing.complexity-tiers.reasoning=openai/gpt-4o
+# legacy (default): integer keyword scorer; weighted: LiteLLM's heuristic scorer (7 weighted dimensions, float score)
+#llmate.routing.complexity-scorer=weighted
+#llmate.routing.complexity-score-boundaries.simple-medium=0.15
+#llmate.routing.complexity-score-boundaries.medium-complex=0.35
+#llmate.routing.complexity-score-boundaries.complex-reasoning=0.60
+#llmate.routing.complexity-dimension-weights.codePresence=0.30
+#llmate.routing.complexity-reasoning-override-min-score=0.15
+# classifier: heuristic (default) | llm | heuristic-first | hybrid (the last two ask complexity-classifier-model only when unsure)
+#llmate.routing.complexity-classifier=hybrid
+#llmate.routing.complexity-classifier-model=openai/gpt-4o-mini
+#llmate.routing.complexity-hybrid-boundary-margin=0.05
+#llmate.routing.complexity-heuristic-first-max-tier=simple
+# image / audio requests never land on a tier model declared without that capability (moves up, then default model, else 400)
+#llmate.routing.complexity-modality-routing=true
+#llmate.routing.complexity-default-model=openai/gpt-4o
+# a stuck task (the newest tool call repeated 3 times in the last 6) moves one tier up; a session keeps its first tier
+#llmate.routing.complexity-stall-escalation=true
+#llmate.routing.complexity-session-affinity=true
+#llmate.routing.complexity-session-affinity-ttl=1h

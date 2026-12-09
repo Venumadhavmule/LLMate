@@ -159,6 +159,10 @@ public final class StreamCallLoop {
                     "completionTokens", run.usage.getCompletionTokens(), "totalTokens", run.usage.getTotalTokens()));
             var c = settleStreamCost(st, run);
             routing.put("cost", c == null ? null : c.total());
+            Double saved = costs.savingsOf(st.processed, run.usage, c == null ? null : c.total());
+            if (saved != null) {
+                routing.put("savings", saved);
+            }
         }
         return LlmStreamChunk.builder().deltaContent("").provider(served == null ? null : served.resolvedProvider())
                 .model(served == null ? null : served.resolvedModel())
@@ -174,7 +178,7 @@ public final class StreamCallLoop {
         if (served == null || run.usage == null) {
             return null;
         }
-        var c = costs.adjusted(served.resolvedProvider(), CostCalculator.of(router.deployments().price(served).orElse(null), run.usage));
+        var c = costs.adjusted(served.resolvedProvider(), CostService.computed(router.deployments().price(served).orElse(null), run.usage));
         if (c != null) {
             metrics.cost(served.resolvedProvider(), served.resolvedModel(), c.total(), st.processed.getTenantId());
             costs.recordSpend(served, c.total());

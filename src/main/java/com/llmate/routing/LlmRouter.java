@@ -262,11 +262,123 @@ public class LlmRouter {
             return request;
         }
         String prompt = ComplexityRouter.lastUserTexts(request, routing.getComplexityLastMessages());
-        var tier = ComplexityRouter.classify(prompt,
-                routing.getComplexityBoundaries(), routing.getComplexityKeywordRules(),
-                new ComplexityRouter.Scoring(routing.getComplexityKeywords(), routing.getComplexityWeights()));
+        String sid = routing.isComplexitySessionAffinity() ? sessionId(request) : null;
+        ComplexityRouter.Tier tier = sid == null ? null : complexityPins.get(sid, routing.getComplexitySessionAffinityTtl());
+        if (tier == null) {
+            tier = classifyComplexity(request, prompt, routing);
+            if (routing.isComplexityStallEscalation() && request.getMessages() != null
+                    && ComplexityRouter.stalled(request.getMessages(), routing.getComplexityStallWindow(),
+                            routing.getComplexityStallRepeatThreshold())) {
+                var up = ComplexityRouter.escalate(tier, routing.getComplexityTiers());
+                if (up != tier) {
+                    log.debug("Router [complexity]: stall escalation {} -> {}", tier, up);
+                }
+                tier = up;
+            }
+            if (sid != null) {
+                complexityPins.put(sid, tier, routing.getComplexitySessionAffinityTtl());
+            }
+        }
+        String model = ComplexityRouter.modelFor(tier, routing.getComplexityTiers());
+        if (model == null) {
+            return request;
+        }
+        if (routing.isComplexityModalityRouting() && needsModality(request) && !acceptsModality(model, request)) {
+            ComplexityRouter.Tier up = null;
+            String upModel = null;
+            for (var t : ComplexityRouter.Tier.values()) {
+                String m = t.ordinal() <= tier.ordinal() ? null : routing.getComplexityTiers().get(t.name().toLowerCase(java.util.Locale.ROOT));
+                if (m != null && !m.isBlank() && acceptsModality(m.trim(), request)) {
+                    up = t;
+                    upModel = m.trim();
+                    break;
+                }
+            }
+            String dflt = routing.getComplexityDefaultModel();
+            if (up != null) {
+                log.debug("Router [complexity]: modality escalation {} -> {}", tier, up);
+                tier = up;
+                model = upModel;
+            } else if (dflt != null && !dflt.isBlank() && acceptsModality(dflt.trim(), request)) {
+                log.debug("Router [complexity]: modality default model {}", dflt);
+                model = dflt.trim();
+                tier = null;
+            } else {
+                throw new com.llmate.exception.LlmException(com.llmate.exception.LlmErrorCode.LLM_BAD_REQUEST,
+                        "Complexity router " + routing.getComplexityModel() + " received a request with image or audio input, but "
+                                + "no model at or above the decided tier accepts it. Add a capable model to a higher tier, "
+                                + "set complexity-default-model, or remove the media.");
+            }
+        }
+        log.debug("Router [complexity]: '{}' -> {} -> {}", request.getModel(), tier, model);
+        var routed = request.withProviderAndModel(null, model);
+        if (tier != null) {
+            String tierName = tier.name().toLowerCase(java.util.Locale.ROOT);
+            var l = complexityListener;
+            if (l != null) {
+                l.accept(tierName);
+            }
+            routed.setComplexityTier(tierName);
+        }
+        return routed;
+    }
+
+    private static boolean needsModality(LlmChatRequest request) {
+        return request.getMessages() != null
+                && request.getMessages().stream().anyMatch(m -> m.hasImages() || m.hasAudio());
+    }
+
+    /**
+     * True when {@code model} (a group, alias or provider/model) can take the request's images and audio: for a group,
+     * when any deployment can; a model with no catalogue entry or an unresolvable name stays routable.
+     */
+    private boolean acceptsModality(String model, LlmChatRequest request) {
+        java.util.List<java.util.Optional<ModelCatalog.Info>> infos = new java.util.ArrayList<>();
+        try {
+            if (deployments.isGroup(model)) {
+                for (var d : deployments.deployments(model)) {
+                    infos.add(deployments.info(d));
+                }
+            } else {
+                var r = resolve(null, model);
+                infos.add(deployments.deploymentOf(r).flatMap(deployments::info)
+                        .or(() -> deployments.catalog().find(r.resolvedProvider(), r.resolvedModel())));
+            }
+        } catch (RuntimeException e) {
+            return true;
+        }
+        return infos.isEmpty() || infos.stream().anyMatch(i -> i.isEmpty() || CapabilityCheck.missing(request, i.get()).stream()
+                .noneMatch(c -> c.equals("vision") || c.equals("audio")));
+    }
+
+    /** Complexity pins of sessions (in process): session id to tier, expiring after the idle TTL, refreshed on use. */
+    private final ComplexityPins complexityPins = new ComplexityPins(System::currentTimeMillis);
+
+    /** The tier of a request: the local scorer, or the LLM classifier per {@code complexity-classifier}. */
+    private ComplexityRouter.Tier classifyComplexity(LlmChatRequest request, String prompt, LlmateProperties.RoutingConfig routing) {
+        String mode = routing.getComplexityClassifier() == null ? "heuristic" : routing.getComplexityClassifier().toLowerCase(java.util.Locale.ROOT);
+        boolean gated = mode.equals("heuristic-first") || mode.equals("hybrid"); // these two score with the weighted scorer
+        ComplexityRouter.Tier tier;
+        boolean ask = mode.equals("llm");
+        if (gated || "weighted".equalsIgnoreCase(routing.getComplexityScorer())) {
+            var w = new ComplexityRouter.Weighted(routing.getComplexityKeywords(), routing.getComplexityDimensionWeights(),
+                    routing.getComplexityScoreBoundaries(), routing.getComplexityReasoningOverrideMinScore());
+            var local = ComplexityRouter.classifyLocal(prompt, w, routing.getComplexityKeywordRules());
+            tier = local.tier();
+            boolean images = request.getMessages() != null && request.getMessages().stream().anyMatch(m -> m.hasImages());
+            if (mode.equals("heuristic-first")) {
+                ComplexityRouter.Tier max = routing.getComplexityHeuristicFirstMaxTier() == null ? null
+                        : ComplexityRouter.parseTier(routing.getComplexityHeuristicFirstMaxTier());
+                ask = !ComplexityRouter.decidedCheaply(local, max, images);
+            } else if (mode.equals("hybrid")) {
+                ask = !ComplexityRouter.decidedByMargin(local, w, routing.getComplexityHybridBoundaryMargin(), images);
+            }
+        } else {
+            tier = ComplexityRouter.classify(prompt, routing.getComplexityBoundaries(), routing.getComplexityKeywordRules(),
+                    new ComplexityRouter.Scoring(routing.getComplexityKeywords(), routing.getComplexityWeights()));
+        }
         var classifier = complexityClassifier;
-        if (classifier != null && "llm".equalsIgnoreCase(routing.getComplexityClassifier())) {
+        if (classifier != null && ask) {
             try {
                 String answer = classifier.apply(prompt);
                 var llmTier = ComplexityRouter.parseTier(answer);
@@ -279,19 +391,7 @@ public class LlmRouter {
                 log.debug("Router [complexity]: classifier failed ({}), heuristic kept", e.toString());
             }
         }
-        String model = ComplexityRouter.modelFor(tier, routing.getComplexityTiers());
-        if (model == null) {
-            return request;
-        }
-        log.debug("Router [complexity]: '{}' -> {} -> {}", request.getModel(), tier, model);
-        String tierName = tier.name().toLowerCase(java.util.Locale.ROOT);
-        var l = complexityListener;
-        if (l != null) {
-            l.accept(tierName);
-        }
-        var routed = request.withProviderAndModel(null, model);
-        routed.setComplexityTier(tierName);
-        return routed;
+        return tier;
     }
 
     private volatile java.util.function.Consumer<String> complexityListener;

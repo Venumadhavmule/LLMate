@@ -205,6 +205,13 @@ public class RoutingMetrics {
         cost(provider, model, amount, null);
     }
 
+    /** USD saved by the complexity router against the hardest tier's priciest model ({@code llmate.router.savings}). */
+    public void savings(String tier, double amount) {
+        if (registry != null && amount > 0) {
+            registry.counter("llmate.router.savings", "tier", String.valueOf(tier)).increment(amount);
+        }
+    }
+
     /** As above, plus a {@code tenant} tag when the request names a tenant (no tag otherwise, to bound cardinality). */
     public void cost(String provider, String model, double amount, String tenant) {
         if (registry != null && amount > 0) {

@@ -526,6 +526,7 @@ public class LlmGateway {
         result.setRetries(st.retries);
         result.setAttempted(List.copyOf(st.attempted));
         result.setCost(costOf(served, result, processed));
+        result.setSavings(costs.savingsOf(processed, result.getUsage(), result.getCost()));
         result.setModelGroup(st.group);
         result.setDurationMs(duration);
         if (withDetails && pickCandidates != null && !pickCandidates.isEmpty()) {
