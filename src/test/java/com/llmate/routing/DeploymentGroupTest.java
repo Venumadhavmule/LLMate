@@ -406,6 +406,18 @@ class DeploymentGroupTest {
     }
 
     @Test
+    void endpointsCanDefaultFromTheCatalogueMode() {
+        for (boolean on : new boolean[] {false, true}) {
+            var emb = entry("e", "text-embedding-3-small", 1);
+            Setup s = new Setup(0.0, emb);
+            s.props.getRouting().setEndpointsFromCatalog(on);
+            var dr = new DeploymentRegistry(s.props, new ProviderRegistry(List.of()), List.of(new FakeFactory()));
+            assertThat(dr.serves("e-1", com.llmate.model.LlmCapability.CHAT)).isEqualTo(!on);
+            assertThat(dr.serves("e-1", com.llmate.model.LlmCapability.EMBEDDINGS)).isTrue();
+        }
+    }
+
+    @Test
     void supportedEndpointsRestrictWhatADeploymentServes() {
         var a = entry("g", "m-a", 1);
         a.setSupportedEndpoints(new java.util.LinkedHashSet<>(List.of("chat")));

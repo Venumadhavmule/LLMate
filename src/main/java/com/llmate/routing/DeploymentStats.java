@@ -18,7 +18,9 @@ public final class DeploymentStats {
     private final Map<String, ArrayDeque<long[]>> requests = new ConcurrentHashMap<>();
     private final Map<String, ArrayDeque<long[]>> tokens = new ConcurrentHashMap<>();
     private final Map<String, AtomicInteger> inFlight = new ConcurrentHashMap<>();
+    /** Per key: {moving average, time of the last sample}. */
     private final Map<String, double[]> latency = new ConcurrentHashMap<>();
+    private volatile long latencyTtlMs;
 
     /** Per-minute counters shared with the other instances (LiteLLM {@code global_router:...:rpm|tpm:HH-MM}); null = local only. */
     private volatile com.llmate.store.TieredCache shared;
@@ -104,8 +106,9 @@ public final class DeploymentStats {
             n.updateAndGet(v -> Math.max(0, v - 1));
         }
         if (latencyMillis >= 0) {
-            latency.compute(key, (k, cur) -> cur == null ? new double[] { latencyMillis }
-                    : new double[] { ALPHA * latencyMillis + (1 - ALPHA) * cur[0] });
+            long now = clock.getAsLong();
+            latency.compute(key, (k, cur) -> cur == null ? new double[] { latencyMillis, now }
+                    : new double[] { ALPHA * latencyMillis + (1 - ALPHA) * cur[0], now });
         }
     }
 
@@ -260,9 +263,25 @@ public final class DeploymentStats {
         return n == null ? 0 : n.get();
     }
 
-    /** Moving-average latency in ms, or -1 without a sample. */
+    /**
+     * Latency sample of a blocking call, per 1000 completion tokens when {@code perToken} and the call produced any
+     * (LiteLLM divides by completion tokens so a long answer is not mistaken for a slow deployment); else the raw ms.
+     */
+    public static long latencySample(long millis, long completionTokens, boolean perToken) {
+        return perToken && completionTokens > 0 ? millis * 1000 / completionTokens : millis;
+    }
+
+    /** Samples older than this no longer count (LiteLLM {@code ttl}); 0 = they never expire. */
+    public void setLatencyTtl(java.time.Duration ttl) {
+        this.latencyTtlMs = ttl == null ? 0 : ttl.toMillis();
+    }
+
+    /** Moving-average latency in ms, or -1 without a sample (or when the last one is older than the ttl). */
     public double latency(String key) {
         double[] v = latency.get(key);
-        return v == null ? -1 : v[0];
+        if (v == null || (latencyTtlMs > 0 && clock.getAsLong() - (long) v[1] > latencyTtlMs)) {
+            return -1;
+        }
+        return v[0];
     }
 }

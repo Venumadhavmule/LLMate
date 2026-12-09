@@ -232,6 +232,7 @@ public class LlmGateway {
         if (props.getRouting().getHealthCheck().isEnabled()) {
             healthChecker = new com.llmate.routing.HealthChecker(registry, cooldowns, props,
                     router.deployments()::healthCheckDisabled);
+            healthChecker.chatProbeModels(id -> router.deployments().byId(id).map(ProviderResolution::resolvedModel).orElse(null));
             healthChecker.start();
         }
         this.contextWindow = new ContextWindowCheck(props.getRouting().getMaxInputTokens(),
@@ -443,6 +444,10 @@ public class LlmGateway {
                     ? cr.getUsage().getTotalTokens() : 0;
             if (r instanceof com.llmate.model.LlmChatResponse ur) {
                 stats.addUsage(key, ur.getUsage());
+                if (ur.getUsage() != null) {
+                    latency = com.llmate.routing.DeploymentStats.latencySample(latency, ur.getUsage().getCompletionTokens(),
+                            props.getRouting().getStrategyArgs().getOrDefault("latency-per-token", 0.0) > 0);
+                }
             }
             if (reservation != null) {
                 reservation.settle(used);
@@ -676,7 +681,7 @@ public class LlmGateway {
                     log.warn("LLMate re-pick: {} -> {} after {} (no wait)", from.describe(), next.describe(), kind);
                 } else {
                     st.fallbackDepth++;
-                    metrics.fallback(from.describe(), next.describe(), kind);
+                    metrics.fallback(from.describe(), next.describe(), from.group(), kind);
                     log.warn("LLMate fallback #{}: {} -> {} after {}", st.fallbackDepth, from.describe(),
                             next.describe(), kind);
                 }
@@ -718,7 +723,7 @@ public class LlmGateway {
             result.setCandidates(pickCandidates);
             result.setStrategy(pickStrategy);
         }
-        metrics.served(served.describe(), st.fallbackDepth);
+        metrics.served(served.describe(), served.group(), st.fallbackDepth);
         result.setCacheKey(cacheKey);
         if (cacheKey != null && !cc.noStore()) {
             responseCache.put(cacheKey, result, cc.ttl() != null ? cc.ttl() : props.getCache().getTtl());
@@ -768,7 +773,7 @@ public class LlmGateway {
      */
     private boolean immediateRepick(ProviderResolution target, LlmException failure, boolean freeSibling) {
         if (freeSibling) {
-            metrics.retry(target.resolvedProvider(), failure.failureKind());
+            metrics.retry(target.resolvedProvider(), target.group(), failure.failureKind());
         }
         return freeSibling;
     }
@@ -1001,7 +1006,7 @@ public class LlmGateway {
                     throw ex;
                 }
                 LlmException failure = classify(target.resolvedProvider(), ex);
-                metrics.failure(target.resolvedProvider(), failure.failureKind());
+                metrics.failure(target.resolvedProvider(), target.group(), failure.failureKind());
                 cooldowns.onFailure(target.describe(), failure);
                 int budget = retryBudget(st.retriesOverride, target, st.group, failure);
                 if (retriesDone < budget && retryPolicy.shouldRetry(failure, retryContext(st))) {
@@ -1013,8 +1018,8 @@ public class LlmGateway {
                     Duration wait = retryPolicy.backoff(failure, retriesDone, random);
                     log.warn("LLMate retry {}/{} on {} in {} ms after {}", retriesDone + 1, budget,
                             target.describe(), wait.toMillis(), failure.failureKind());
-                    metrics.retry(target.resolvedProvider(), failure.failureKind());
-                    metrics.retryWait(target.resolvedProvider(), failure.failureKind(), wait);
+                    metrics.retry(target.resolvedProvider(), target.group(), failure.failureKind());
+                    metrics.retryWait(target.resolvedProvider(), target.group(), failure.failureKind(), wait);
                     try {
                         sleeper.sleep(wait);
                     } catch (InterruptedException ie) {
@@ -1246,7 +1251,7 @@ public class LlmGateway {
                 return Flux.error(ex);
             }
             LlmException failure = classify(target.resolvedProvider(), ex);
-            metrics.failure(target.resolvedProvider(), failure.failureKind());
+            metrics.failure(target.resolvedProvider(), target.group(), failure.failureKind());
             cooldowns.onFailure(target.describe(), failure);
             log.warn("Stream failure on {} ({}): {}", target.describe(), failure.failureKind(),
                     failure.getMessage());
@@ -1260,8 +1265,8 @@ public class LlmGateway {
                         repick = true;
                     } else {
                         Duration wait = retryPolicy.backoff(failure, retriesDone, random);
-                        metrics.retry(target.resolvedProvider(), failure.failureKind());
-                        metrics.retryWait(target.resolvedProvider(), failure.failureKind(), wait);
+                        metrics.retry(target.resolvedProvider(), target.group(), failure.failureKind());
+                        metrics.retryWait(target.resolvedProvider(), target.group(), failure.failureKind(), wait);
                         st.retries++;
                         return attempt(target, retriesDone + 1).delaySubscription(wait);
                     }
@@ -1298,7 +1303,7 @@ public class LlmGateway {
                     break;
                 }
                 st.fallbackDepth++;
-                metrics.fallback(target.describe(), nx.describe(), firstError.failureKind());
+                metrics.fallback(target.describe(), nx.describe(), target.group(), firstError.failureKind());
                 LlmStreamChunk marker = LlmStreamChunk.builder()
                         .deltaContent("")
                         .provider(nx.resolvedProvider())
@@ -1428,12 +1433,12 @@ public class LlmGateway {
                     log.warn("LLMate {} re-pick: {} -> {} (no wait)", cap, from.describe(), next.describe());
                 } else {
                     fallbackDepth++;
-                    metrics.fallback(from.describe(), next.describe(), first.failureKind());
+                    metrics.fallback(from.describe(), next.describe(), from.group(), first.failureKind());
                     log.warn("LLMate {} fallback #{}: {} -> {}", cap, fallbackDepth, from.describe(), next.describe());
                 }
                 try {
                     R r = opWithRetries(group, keys, attempted, next, invoke, retries, override, limit, effTags, usable, repick);
-                    metrics.served(next.describe(), fallbackDepth);
+                    metrics.served(next.describe(), next.group(), fallbackDepth);
                     logOpDecision(cap, group, keys, primary, attempted, next.describe(), fallbackDepth, retries[0], null);
                     return new OpResult<>(r, next.describe(), fallbackDepth, retries[0], List.copyOf(attempted), group,
                             System.currentTimeMillis() - opStart);
@@ -1461,7 +1466,7 @@ public class LlmGateway {
                 R r = measured(target, () -> withTimeout(target.resolvedProvider(), callLimit, () -> invoke.apply(target)));
                 cooldowns.onSuccess(target.describe());
                 if (retriesDone == 0 && attempted.size() == 1) {
-                    metrics.served(target.describe(), 0);
+                    metrics.served(target.describe(), target.group(), 0);
                 }
                 return r;
             } catch (RuntimeException ex) {
@@ -1469,7 +1474,7 @@ public class LlmGateway {
                     throw ex;
                 }
                 LlmException failure = classify(target.resolvedProvider(), ex);
-                metrics.failure(target.resolvedProvider(), failure.failureKind());
+                metrics.failure(target.resolvedProvider(), target.group(), failure.failureKind());
                 cooldowns.onFailure(target.describe(), failure);
                 RetryPolicy.Context ctx = RetryPolicy.Context.single(
                         fallbackChains.hasContextWindowChain(keys),
@@ -1483,8 +1488,8 @@ public class LlmGateway {
                         throw failure;
                     }
                     Duration wait = retryPolicy.backoff(failure, retriesDone, random);
-                    metrics.retry(target.resolvedProvider(), failure.failureKind());
-                    metrics.retryWait(target.resolvedProvider(), failure.failureKind(), wait);
+                    metrics.retry(target.resolvedProvider(), target.group(), failure.failureKind());
+                    metrics.retryWait(target.resolvedProvider(), target.group(), failure.failureKind(), wait);
                     try {
                         sleeper.sleep(wait);
                     } catch (InterruptedException ie) {

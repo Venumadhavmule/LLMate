@@ -43,10 +43,30 @@ public final class HealthChecker implements AutoCloseable {
         this(registry, cooldowns, props, id -> false);
     }
 
+    private final boolean chatProbe;
+    private volatile java.util.function.Function<String, String> modelOf = id -> null;
+
+    /** Model to ping in {@code mode=chat}, by deployment id (null: use the adapter's own probe). */
+    public void chatProbeModels(java.util.function.Function<String, String> modelOf) {
+        this.modelOf = modelOf;
+    }
+
+    private Callable<Boolean> probeOf(LlmProviderAdapter a) {
+        String model = chatProbe ? modelOf.apply(a.providerId()) : null;
+        if (model == null) {
+            return a::isAvailable;
+        }
+        return () -> {
+            a.chat(com.llmate.model.LlmChatRequest.builder().model(model).userMessage("ping").maxTokens(1).build());
+            return true;
+        };
+    }
+
     /** @param skip ids that must not be probed (deployments with {@code health-check: false}) */
     public HealthChecker(ProviderRegistry registry, Cooldowns cooldowns, LlmateProperties props, Predicate<String> skip) {
         this.skip = skip;
         var c = props.getRouting().getHealthCheck();
+        this.chatProbe = "chat".equals(c.getMode());
         this.registry = registry;
         this.cooldowns = cooldowns;
         this.interval = c.getInterval();
@@ -153,7 +173,7 @@ public final class HealthChecker implements AutoCloseable {
         try {
             List<Callable<Boolean>> calls = new ArrayList<>();
             for (LlmProviderAdapter a : targets) {
-                calls.add(a::isAvailable);
+                calls.add(probeOf(a));
             }
             List<Future<Boolean>> futures = pool.invokeAll(calls, probeTimeout.toMillis(), TimeUnit.MILLISECONDS);
             for (int i = 0; i < targets.size(); i++) {

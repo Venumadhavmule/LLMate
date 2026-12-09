@@ -14,6 +14,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static com.llmate.routing.RouterTestSupport.ok;
 import static com.llmate.routing.RouterTestSupport.request;
@@ -114,6 +115,40 @@ class ParityPhaseATest {
         s2.factory.made.get("h-1").thenOk("x");
         s2.gateway.chat(request(null, "h"));
         assertThatThrownBy(() -> s2.gateway.chat(request(null, "h"))).isInstanceOf(com.llmate.exception.LlmBudgetExceededException.class).hasMessageContaining("Budget exceeded");
+    }
+
+    @Test
+    void candidatesMarkADeploymentOverItsBudget() {
+        LlmateProperties.ModelEntry a = entry("g", "m-a");
+        a.setInputCostPerMillion(1_000_000.0);
+        a.setOutputCostPerMillion(3_000_000.0);
+        a.setMaxBudget(3.0);
+        a.setBudgetDuration(Duration.ofHours(1));
+        Setup s = new Setup(a, entry("g", "m-b"));
+        s.factory.made.get("g-1").thenOk("x");
+        s.gateway.chat(request(null, "g"));
+        var cands = s.router.deployments().candidates("g", k -> false, null, Set.of());
+        assertThat(cands).extracting(c -> c.key().substring(0, 3) + "=" + c.status())
+                .containsExactly("g-1=budget", "g-2=eligible");
+    }
+
+    @Test
+    void aLatencySampleOlderThanTheTtlIsForgotten() {
+        long[] now = {1_000};
+        var st = new DeploymentStats(() -> now[0]);
+        st.setLatencyTtl(Duration.ofSeconds(10));
+        st.begin("k");
+        st.end("k", 200);
+        assertThat(st.latency("k")).isEqualTo(200);
+        now[0] += 10_001;
+        assertThat(st.latency("k")).isEqualTo(-1);
+    }
+
+    @Test
+    void latencyCanBeNormalisedByCompletionTokens() {
+        assertThat(DeploymentStats.latencySample(2000, 500, true)).isEqualTo(4000);
+        assertThat(DeploymentStats.latencySample(2000, 0, true)).isEqualTo(2000);
+        assertThat(DeploymentStats.latencySample(2000, 500, false)).isEqualTo(2000);
     }
 
     @Test

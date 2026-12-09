@@ -65,6 +65,13 @@ class ModelCatalogTest {
     }
 
     @Test
+    void theContextWindowErrorNamesTheDeploymentAndItsWindow() {
+        var strict = new ContextWindowCheck(Map.of("gpt-4o", 10), 1.0, ModelCatalog.load(true, null));
+        LlmChatRequest mid = LlmChatRequest.builder().model("gpt-4o").userMessage("lorem ipsum dolor sit amet ".repeat(16)).build();
+        assertThatThrownBy(() -> strict.check(mid, "dep-1", "gpt-4o")).hasMessageContaining("of dep-1/gpt-4o (10)");
+    }
+
+    @Test
     void tokenEstimateCountsNonAsciiPerCodePointAndAddsFraming() {
         LlmChatRequest ascii = LlmChatRequest.builder().userMessage("x".repeat(400)).build();
         assertThat(ContextWindowCheck.estimateTokens(ascii)).isEqualTo(100 + 4 + 3);

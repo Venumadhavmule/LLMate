@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-llmate
+data:
+  application.yml: |
+{{ .Values.config | indent 4 }}

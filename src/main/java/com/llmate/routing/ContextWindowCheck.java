@@ -139,7 +139,7 @@ public final class ContextWindowCheck {
         int estimate = estimateTokens(routed, model);
         if (estimate > window * tolerance) {
             throw new LlmProviderException(provider, "HTTP 400: prompt of about " + estimate
-                    + " tokens exceeds the context window of " + model + " (" + window + ")",
+                    + " tokens exceeds the context window of " + provider + "/" + model + " (" + window + ")",
                     400, LlmFailureKind.CONTEXT_WINDOW_EXCEEDED, null, null);
         }
     }

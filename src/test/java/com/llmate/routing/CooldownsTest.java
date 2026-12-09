@@ -75,6 +75,23 @@ class CooldownsTest {
     }
 
     @Test
+    void failureAndRetryCountersCarryTheGroup() {
+        var reg = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        var beans = new org.springframework.beans.factory.support.StaticListableBeanFactory(java.util.Map.of("r", reg));
+        RoutingMetrics m = new RoutingMetrics(beans.getBeanProvider(io.micrometer.core.instrument.MeterRegistry.class));
+        m.failure("g-1", "g", LlmFailureKind.RATE_LIMIT);
+        m.retry("g-1", "g", LlmFailureKind.RATE_LIMIT);
+        m.failure("plain", LlmFailureKind.RATE_LIMIT);
+        m.served("g-2/m", "g", 1);
+        m.fallback("g-1/m", "g-2/m", "g", LlmFailureKind.RATE_LIMIT);
+        assertThat(reg.get("llmate.router.served").tag("group", "g").counter().count()).isEqualTo(1.0);
+        assertThat(reg.get("llmate.router.fallbacks").tag("group", "g").counter().count()).isEqualTo(1.0);
+        assertThat(reg.get("llmate.router.failures").tag("group", "g").counter().count()).isEqualTo(1.0);
+        assertThat(reg.get("llmate.router.failures").tag("group", "-").counter().count()).isEqualTo(1.0);
+        assertThat(reg.get("llmate.router.retries").tag("provider", "g-1").tag("group", "g").counter().count()).isEqualTo(1.0);
+    }
+
+    @Test
     void costCounterSumsPricedCallsPerModel() {
         var reg = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
         var beans = new org.springframework.beans.factory.support.StaticListableBeanFactory(java.util.Map.of("r", reg));
@@ -239,6 +256,22 @@ class CooldownsTest {
         r.gateway.cooldowns().onFailure("anthropic/c", err(429, LlmFailureKind.RATE_LIMIT));
         assertThat(r.gateway.chat(request("openai", "m")).getServedBy()).isEqualTo("anthropic/c");
         assertThat(anthropic.calls).hasSize(1);
+    }
+
+    @Test
+    void chatModeProbesWithAOneTokenChatInsteadOfTheAvailabilityCall() {
+        FakeAdapter ollama = new FakeAdapter("ollama").thenFail(err(500, LlmFailureKind.INTERNAL_SERVER));
+        Rig r = new Rig().configure(p -> {
+            p.getRouting().getHealthCheck().setEnabled(true);
+            p.getRouting().getHealthCheck().setMode("chat");
+        }).build(ollama);
+        HealthChecker hc = new HealthChecker(r.registry, r.gateway.cooldowns(), r.props);
+        hc.chatProbeModels(id -> "tiny");
+        hc.runOnce();   // isAvailable() is true, but the chat fails: unhealthy
+        assertThat(ollama.calls).hasSize(1);
+        assertThat(ollama.calls.get(0).getModel()).isEqualTo("tiny");
+        assertThat(ollama.calls.get(0).getMaxTokens()).isEqualTo(1);
+        assertThat(r.gateway.cooldowns().isCoolingDown("ollama/llama3.2")).isTrue();
     }
 
     @Test

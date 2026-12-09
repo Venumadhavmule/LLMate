@@ -75,6 +75,7 @@ public class DeploymentRegistry {
     private final ModelCatalog catalog;
     private final boolean affinityEnabled;
     private final double latencyBuffer;
+    private final boolean endpointsFromCatalog;
     private final boolean weightedFailover;
     private final long affinityTtlMs;
 
@@ -97,6 +98,12 @@ public class DeploymentRegistry {
             throw new IllegalStateException("llmate.routing.strategy-args.latency-buffer must be >= 0");
         }
         this.latencyBuffer = lb == null ? 0 : lb;
+        Double ttl = props.getRouting().getStrategyArgs().get("ttl");
+        if (ttl != null && ttl < 0) {
+            throw new IllegalStateException("llmate.routing.strategy-args.ttl must be >= 0");
+        }
+        stats.setLatencyTtl(ttl == null ? null : java.time.Duration.ofMillis((long) (ttl * 1000)));
+        this.endpointsFromCatalog = props.getRouting().isEndpointsFromCatalog();
         this.weightedFailover = props.getRouting().isWeightedFailover();
         props.getRouting().getGroupStrategy().forEach((g, v) ->
                 groupStrategies.put(g.toLowerCase(Locale.ROOT), SelectionStrategy.parse(v)));
@@ -345,6 +352,11 @@ public class DeploymentRegistry {
         }
         if (!e.getSupportedEndpoints().isEmpty()) {
             endpoints.put(id, parseEndpoints(e.getSupportedEndpoints(), where));
+        } else if (endpointsFromCatalog) {
+            String key = modelInfoKeys.get(id);
+            catalog.find(key != null ? null : f.providerType(), key != null ? key : d.model()).map(ModelCatalog.Info::mode)
+                    .filter(m -> "chat".equals(m) || "embedding".equals(m))
+                    .ifPresent(m -> endpoints.put(id, parseEndpoints(Set.of(m), where)));
         }
         if (e.getDropParams() != null) {
             dropParams.put(id, e.getDropParams());
@@ -604,7 +616,7 @@ public class DeploymentRegistry {
 
     /**
      * Every deployment of {@code group} with its status for the next pick: {@code tag-filtered}, {@code cooldown},
-     * {@code limit} (a soft cap reached), {@code lower-order} (a better order tier is available),
+     * {@code limit} (a soft cap reached), {@code budget} (over its provider or deployment budget), {@code lower-order} (a better order tier is available),
      * {@code not-preferred} (the strategy narrows it out) or {@code eligible}. Mirrors the filters of
      * {@link #pick}, including their "never empty the pool" safety nets.
      */
@@ -620,7 +632,8 @@ public class DeploymentRegistry {
         cur.forEach(e -> status.put(e.resolution().describe(), "cooldown"));
         List<Entry> healthy = cur.stream().filter(e -> !coolingDown.test(e.resolution().describe())).toList();
         List<Entry> pool = healthy.isEmpty() ? cur : healthy;
-        pool.forEach(e -> status.put(e.resolution().describe(), "limit"));
+        pool.forEach(e -> status.put(e.resolution().describe(),
+                budgets.isOver(e.deployment().providerType(), e.deployment().id()) ? "budget" : "limit"));
         List<Entry> free = pool.stream().filter(e -> !saturated(e)).toList();
         pool = free.isEmpty() ? pool : free;
         pool.forEach(e -> status.put(e.resolution().describe(), "lower-order"));

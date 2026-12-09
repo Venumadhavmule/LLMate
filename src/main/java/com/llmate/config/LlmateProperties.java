@@ -495,6 +495,8 @@ public class LlmateProperties {
         private RetryConfig retry = new RetryConfig();
         /** Cooldown of failing fallback targets (see {@link CooldownConfig}). */
         private CooldownConfig cooldown = new CooldownConfig();
+        private final AlertingConfig alerting = new AlertingConfig();
+        public AlertingConfig getAlerting() { return alerting; }
         private HealthCheckConfig healthCheck = new HealthCheckConfig();
         public HealthCheckConfig getHealthCheck() { return healthCheck; }
         public void setHealthCheck(HealthCheckConfig v) { this.healthCheck = v == null ? new HealthCheckConfig() : v; }
@@ -543,6 +545,15 @@ public class LlmateProperties {
          * (LiteLLM {@code ignore_invalid_deployments}). Default ids count only the entries that got that far.
          */
         private boolean ignoreInvalidDeployments = false;
+
+        /**
+         * When true, a deployment without {@code supported-endpoints} serves only what the catalogue {@code mode} of its model says
+         * (chat, or embeddings), like LiteLLM's {@code enforce_supported_endpoints}. Off by default: a model missing from the
+         * catalogue, or mislabelled in it, keeps serving everything.
+         */
+        private boolean endpointsFromCatalog = false;
+        public boolean isEndpointsFromCatalog() { return endpointsFromCatalog; }
+        public void setEndpointsFromCatalog(boolean v) { this.endpointsFromCatalog = v; }
 
         /**
          * When true, startup fails if one upstream (provider type, base URL, model, key) is declared in two model groups with
@@ -738,12 +749,38 @@ public class LlmateProperties {
         private java.time.Duration interval = java.time.Duration.ofSeconds(30);
         /** A provider found unhealthy is skipped as a candidate for {@code interval x staleness-factor}. */
         private int stalenessFactor = 2;
+        /** {@code models} (default): the adapter's own availability probe; {@code chat}: a 1-token chat on the deployment's model. */
+        private String mode = "models";
+        public String getMode() { return mode; }
+        public void setMode(String v) {
+            String m = v == null ? "models" : v.trim().toLowerCase(java.util.Locale.ROOT);
+            if (!m.equals("models") && !m.equals("chat")) {
+                throw new IllegalArgumentException("llmate.routing.health-check.mode must be 'models' or 'chat'");
+            }
+            this.mode = m;
+        }
         public boolean isEnabled() { return enabled; }
         public void setEnabled(boolean v) { this.enabled = v; }
         public java.time.Duration getInterval() { return interval; }
         public void setInterval(java.time.Duration v) { this.interval = v; }
         public int getStalenessFactor() { return stalenessFactor; }
         public void setStalenessFactor(int v) { this.stalenessFactor = Math.max(1, v); }
+    }
+
+    /** Alert on a storm of failures, fallbacks or cooldowns (LiteLLM {@code alerting_config}). */
+    public static class AlertingConfig {
+        /** Events of one kind (failures, fallbacks, cooldowns) per rolling minute that raise an alert; 0 = off. */
+        private int thresholdPerMinute = 0;
+        /** Optional webhook that receives the alert as a JSON POST ({@code {"text": "..."}}, Slack style); the log always gets it. */
+        private String webhookUrl;
+        /** Minimum time between two alerts of the same kind. */
+        private java.time.Duration minInterval = java.time.Duration.ofMinutes(5);
+        public int getThresholdPerMinute() { return thresholdPerMinute; }
+        public void setThresholdPerMinute(int v) { this.thresholdPerMinute = v; }
+        public String getWebhookUrl() { return webhookUrl; }
+        public void setWebhookUrl(String v) { this.webhookUrl = v; }
+        public java.time.Duration getMinInterval() { return minInterval; }
+        public void setMinInterval(java.time.Duration v) { this.minInterval = v; }
     }
 
     /** Cooldown of failing targets (LiteLLM {@code cooldown_time}, {@code allowed_fails}). */

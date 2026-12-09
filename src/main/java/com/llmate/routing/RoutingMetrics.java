@@ -84,17 +84,31 @@ public class RoutingMetrics {
     }
 
     public void failure(String provider, LlmFailureKind kind) {
-        count("llmate.router.failures", "provider", provider, "kind", kind.configKey());
+        failure(provider, null, kind);
+    }
+
+    /** As above, tagged with the model group of the deployment (null: none). */
+    public void failure(String provider, String group, LlmFailureKind kind) {
+        count("llmate.router.failures", "provider", provider, "group", group == null ? "-" : group, "kind", kind.configKey());
         notifyAll(l -> l.onFailure(provider, kind));
     }
 
     public void retry(String provider, LlmFailureKind kind) {
-        count("llmate.router.retries", "provider", provider, "kind", kind.configKey());
+        retry(provider, null, kind);
+    }
+
+    public void retry(String provider, String group, LlmFailureKind kind) {
+        count("llmate.router.retries", "provider", provider, "group", group == null ? "-" : group, "kind", kind.configKey());
         notifyAll(l -> l.onRetry(provider, kind));
     }
 
     public void fallback(String from, String to, LlmFailureKind kind) {
-        count("llmate.router.fallbacks", "from", from, "to", to, "reason", kind.configKey());
+        fallback(from, to, null, kind);
+    }
+
+    /** {@code group}: the model group of the target that failed (null: none). */
+    public void fallback(String from, String to, String group, LlmFailureKind kind) {
+        count("llmate.router.fallbacks", "from", from, "to", to, "group", group == null ? "-" : group, "reason", kind.configKey());
         notifyAll(l -> l.onFallback(from, to, kind));
     }
 
@@ -131,14 +145,22 @@ public class RoutingMetrics {
     }
 
     public void served(String target, int fallbackDepth) {
-        count("llmate.router.served", "target", target, "fallback", fallbackDepth > 0 ? "true" : "false");
+        served(target, null, fallbackDepth);
+    }
+
+    public void served(String target, String group, int fallbackDepth) {
+        count("llmate.router.served", "target", target, "group", group == null ? "-" : group, "fallback", fallbackDepth > 0 ? "true" : "false");
         notifyAll(l -> l.onServed(target, fallbackDepth));
     }
 
     /** Time spent waiting before a retry (backoff / Retry-After). */
     public void retryWait(String provider, LlmFailureKind kind, java.time.Duration wait) {
+        retryWait(provider, null, kind, wait);
+    }
+
+    public void retryWait(String provider, String group, LlmFailureKind kind, java.time.Duration wait) {
         if (registry != null) {
-            registry.timer("llmate.router.retry.wait", "provider", provider, "kind", kind.configKey())
+            registry.timer("llmate.router.retry.wait", "provider", provider, "group", group == null ? "-" : group, "kind", kind.configKey())
                     .record(wait);
         }
     }

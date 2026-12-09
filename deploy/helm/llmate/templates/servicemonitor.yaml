@@ -1,0 +1,13 @@
+{{- if .Values.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ .Release.Name }}-llmate
+spec:
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}-llmate
+  endpoints:
+    - port: http
+      path: /actuator/prometheus
+{{- end }}
