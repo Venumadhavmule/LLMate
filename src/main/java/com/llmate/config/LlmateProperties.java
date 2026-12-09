@@ -278,6 +278,15 @@ public class LlmateProperties {
         private Integer qualityTier;
         /** Keywords that, found in the user message, send the request to this deployment's group (LiteLLM {@code litellm_routing_preferences.keywords}). */
         private java.util.List<String> routingKeywords = new java.util.ArrayList<>();
+        /**
+         * Request types this model is good at, for an adaptive router's cold-start prior (LiteLLM
+         * {@code adaptive_router_preferences.strengths}): {@code code-generation}, {@code code-understanding},
+         * {@code technical-design}, {@code analytical-reasoning}, {@code writing}, {@code factual-lookup}, {@code general}.
+         * {@code quality-tier} (1-3) is the other half of that preference.
+         */
+        private java.util.List<String> adaptiveStrengths = new java.util.ArrayList<>();
+        public java.util.List<String> getAdaptiveStrengths() { return adaptiveStrengths; }
+        public void setAdaptiveStrengths(java.util.List<String> v) { this.adaptiveStrengths = v == null ? new java.util.ArrayList<>() : v; }
         /** Tie-break between models of one quality tier, lower wins (LiteLLM {@code litellm_routing_preferences.order}). */
         private Integer routingOrder;
         public Integer getQualityTier() { return qualityTier; }
@@ -997,6 +1006,34 @@ public class LlmateProperties {
             public void setDefaultModel(String v) { this.defaultModel = v; }
             public Map<String, Integer> getComplexityToQuality() { return complexityToQuality; }
             public void setComplexityToQuality(Map<String, Integer> v) { this.complexityToQuality = v == null ? new HashMap<>() : v; }
+        }
+
+        private Map<String, AdaptiveRouterConfig> adaptiveRouters = new HashMap<>();
+        public Map<String, AdaptiveRouterConfig> getAdaptiveRouters() { return adaptiveRouters; }
+        public void setAdaptiveRouters(Map<String, AdaptiveRouterConfig> v) { this.adaptiveRouters = v == null ? new HashMap<>() : v; }
+
+        /**
+         * One adaptive (bandit) router, picked by the request's model name (LiteLLM {@code adaptive_routers}):
+         * {@code available-models} must each have a model-list entry with {@code quality-tier} (1-3). Each request
+         * Thompson-samples every eligible model; the signals of the conversation so far train the model that served the
+         * previous turn. The request field {@code min_quality_tier} (provider option) excludes lower tiers (LiteLLM header
+         * {@code x-litellm-min-quality-tier}).
+         */
+        public static class AdaptiveRouterConfig {
+            private java.util.List<String> availableModels = new java.util.ArrayList<>();
+            /** Used when no available model reaches the request's {@code min_quality_tier}. */
+            private String defaultModel;
+            /** Score weights of the sampled quality and of the normalized cost (LiteLLM {@code weights}). */
+            private double qualityWeight = 0.7;
+            private double costWeight = 0.3;
+            public java.util.List<String> getAvailableModels() { return availableModels; }
+            public void setAvailableModels(java.util.List<String> v) { this.availableModels = v == null ? new java.util.ArrayList<>() : v; }
+            public String getDefaultModel() { return defaultModel; }
+            public void setDefaultModel(String v) { this.defaultModel = v; }
+            public double getQualityWeight() { return qualityWeight; }
+            public void setQualityWeight(double v) { this.qualityWeight = v; }
+            public double getCostWeight() { return costWeight; }
+            public void setCostWeight(double v) { this.costWeight = v; }
         }
 
         public Map<String, AutoRouterConfig> getAutoRouters() { return autoRouters; }

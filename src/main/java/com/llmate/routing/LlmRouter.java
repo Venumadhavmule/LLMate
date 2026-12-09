@@ -89,6 +89,7 @@ public class LlmRouter {
     @jakarta.annotation.PostConstruct
     void validateAtStartup() {
         props.getRouting().getQualityRouters().keySet().forEach(this::qualityRouterFor);
+        props.getRouting().getAdaptiveRouters().keySet().forEach(this::adaptiveRouterFor);
         if (props.getRouting().isLar1()) {
             Lar1.checkThresholds(props.getRouting());
         }
@@ -284,6 +285,17 @@ public class LlmRouter {
                 return routeByQuality(request, quality, routing);
             }
         }
+        if (request.getProvider() == null && request.getModel() != null && !routing.getAdaptiveRouters().isEmpty()) {
+            AdaptiveRouter adaptive = adaptiveRouterFor(request.getModel());
+            if (adaptive != null) {
+                String target = adaptive.route(request);
+                if (target == null || target.isBlank()) {
+                    throw new com.llmate.exception.LlmException(com.llmate.exception.LlmErrorCode.LLM_BAD_REQUEST,
+                            "Adaptive router '" + adaptive.name() + "': no model reaches the requested min_quality_tier and there is no default-model");
+                }
+                return request.withProviderAndModel(null, target.trim());
+            }
+        }
         if (!routing.isComplexityEnabled() || request.getProvider() != null || request.getModel() == null
                 || !request.getModel().equalsIgnoreCase(routing.getComplexityModel())) {
             return request;
@@ -419,6 +431,54 @@ public class LlmRouter {
             }
         }
         return tier;
+    }
+
+    private final java.util.Map<String, AdaptiveRouter> adaptiveRouters = new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile com.llmate.store.SharedStore adaptiveStore;
+    private volatile java.util.random.RandomGenerator adaptiveRandom = new java.util.Random();
+
+    /** Shared store for the adaptive routers' learned cells; call before the first adaptive request (null = in process). */
+    public void useAdaptiveStore(com.llmate.store.SharedStore store) {
+        this.adaptiveStore = store;
+    }
+
+    /** Test hook: the random source of Thompson sampling. */
+    void setAdaptiveRandom(java.util.random.RandomGenerator r) {
+        this.adaptiveRandom = r;
+    }
+
+    private AdaptiveRouter adaptiveRouterFor(String model) {
+        for (var e : props.getRouting().getAdaptiveRouters().entrySet()) {
+            if (e.getKey().equalsIgnoreCase(model)) {
+                return adaptiveRouters.computeIfAbsent(e.getKey().toLowerCase(java.util.Locale.ROOT), k -> buildAdaptiveRouter(e.getKey(), e.getValue()));
+            }
+        }
+        return null;
+    }
+
+    /** Candidates: the first model-list entry of each available model; {@code quality-tier} must be 1-3. */
+    private AdaptiveRouter buildAdaptiveRouter(String name, LlmateProperties.RoutingConfig.AdaptiveRouterConfig c) {
+        List<AdaptiveRouter.Candidate> cands = new java.util.ArrayList<>();
+        for (String m : c.getAvailableModels()) {
+            var x = props.getModelList().stream().filter(y -> m.equalsIgnoreCase(y.getName()) && y.getQualityTier() != null).findFirst()
+                    .orElseThrow(() -> new IllegalStateException("adaptive router '" + name + "': available model '" + m
+                            + "' has no model-list entry that sets quality-tier"));
+            if (x.getQualityTier() < 1 || x.getQualityTier() > 3) {
+                throw new IllegalStateException("adaptive router '" + name + "': quality-tier of '" + m + "' must be 1, 2 or 3");
+            }
+            List<AdaptiveBandit.RequestType> strengths = new java.util.ArrayList<>();
+            for (String s : x.getAdaptiveStrengths()) {
+                try {
+                    strengths.add(AdaptiveRouter.parseType(s));
+                } catch (IllegalArgumentException ex) {
+                    throw new IllegalStateException("adaptive router '" + name + "': unknown adaptive-strengths value '" + s + "' of '" + m + "'");
+                }
+            }
+            Double cost = x.getInputCostPerMillion() != null ? x.getInputCostPerMillion() : x.getCostPerMillionTokens();
+            cands.add(new AdaptiveRouter.Candidate(m, x.getQualityTier(), strengths, cost == null ? 0.0 : cost));
+        }
+        return new AdaptiveRouter(name, c.getDefaultModel(), c.getQualityWeight(), c.getCostWeight(), cands, adaptiveStore,
+                adaptiveRandom, System::currentTimeMillis);
     }
 
     private final java.util.Map<String, QualityRouter> qualityRouters = new java.util.concurrent.ConcurrentHashMap<>();

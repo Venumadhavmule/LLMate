@@ -146,6 +146,9 @@ public class LlmGateway {
             if (sc.isUseQueue()) {
                 router.admission().useSharedStore(store);
             }
+            if (sc.isUseUsage()) {
+                router.useAdaptiveStore(store);
+            }
             if (sc.isUsePins()) {
                 router.deployments().useSharedPins(store);
             }
