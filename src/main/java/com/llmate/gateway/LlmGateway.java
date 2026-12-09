@@ -4,6 +4,7 @@ import com.llmate.filter.LlmRequestFilter;
 import com.llmate.exception.LlmException;
 import com.llmate.exception.LlmRateLimitException;
 import com.llmate.exception.LlmFailureKind;
+import com.llmate.routing.ClientHeaders;
 import com.llmate.routing.ContextWindowCheck;
 import com.llmate.routing.Cooldowns;
 import com.llmate.routing.FallbackChains;
@@ -234,6 +235,11 @@ public class LlmGateway {
                         cooldowns.markSolo(d.id());
                     }
                 }));
+        // groups created on demand (implicit provider/model, wildcard patterns) are one-deployment groups from birth
+        router.deployments().onDynamicDeployment(d -> {
+            cooldowns.setKeyCooldown(d.id(), d.cooldownTime());
+            cooldowns.markSolo(d.id());
+        });
         metrics.bindCooldownGauges(cooldowns, router.deployments());
         if (props.getRouting().getQueue().isEnabled()) {
             metrics.bindQueueGauges(router.admission(), router.deployments().groups());
@@ -1006,6 +1012,11 @@ public class LlmGateway {
     }
 
     /** {@code routing.capability-check}: refuse a target that lacks a capability the request needs. */
+    /** Client headers go upstream only for the model groups listed in {@code routing.forward-client-headers}. */
+    private LlmChatRequest forwardClientHeaders(LlmChatRequest routed, ProviderResolution target) {
+        return ClientHeaders.applyTo(routed, target, props.getRouting().getForwardClientHeaders());
+    }
+
     /** Forwards the session id upstream as the deployment's {@code provider-affinity-header}, through {@code http_headers}. */
     private LlmChatRequest affinityHeader(LlmChatRequest routed, ProviderResolution target) {
         String name = router.deployments().affinityHeaderOf(target.resolvedProvider());
@@ -1048,7 +1059,7 @@ public class LlmGateway {
                 target.resolvedProvider(), target.resolvedModel()));
         contextWindow.check(routed, target.resolvedProvider(), target.resolvedModel(),
                 router.deployments().maxInputTokensOf(target));
-        routed = affinityHeader(capabilityCheck(routed, target), target);
+        routed = affinityHeader(forwardClientHeaders(capabilityCheck(routed, target), target), target);
         checkHardLimit(target);
         int retriesDone = 0;
         while (true) {
@@ -1161,8 +1172,14 @@ public class LlmGateway {
             flux = flux.onErrorResume(e -> Flux.concat(Flux.just(routingChunk(st, run, started)), Flux.error(e)))
                     .concatWith(Flux.defer(() -> Flux.just(routingChunk(st, run, started))));
         }
+        boolean summary = includeRouting(processed);
         return new StreamPlan(primary.describe(), flux
-                .doOnComplete(() -> logStreamDecision(st, primary, run.lastTarget, null, run.usage))
+                .doOnComplete(() -> {
+                    if (!summary) {
+                        settleStreamCost(st, run); // with the summary, the routing chunk settles it
+                    }
+                    logStreamDecision(st, primary, run.lastTarget, null, run.usage);
+                })
                 .doOnError(e -> logStreamDecision(st, primary, null,
                         e instanceof LlmException le ? le : null, null)));
     }
@@ -1242,17 +1259,30 @@ public class LlmGateway {
         if (run.usage != null) {
             routing.put("usage", Map.of("promptTokens", run.usage.getPromptTokens(),
                     "completionTokens", run.usage.getCompletionTokens(), "totalTokens", run.usage.getTotalTokens()));
-            var c = served == null ? null : adjusted(served.resolvedProvider(), CostCalculator.of(router.deployments().price(served).orElse(null), run.usage));
+            var c = settleStreamCost(st, run);
             routing.put("cost", c == null ? null : c.total());
-            if (c != null) {
-                metrics.cost(served.resolvedProvider(), served.resolvedModel(), c.total(), st.processed.getTenantId());
-                recordSpend(served, c.total());
-                recordRequestSpend(st.processed, c.total());
-            }
         }
         return LlmStreamChunk.builder().deltaContent("").provider(served == null ? null : served.resolvedProvider())
                 .model(served == null ? null : served.resolvedModel())
                 .providerOptions(Map.of("routing", routing)).build();
+    }
+
+    /**
+     * Cost of a finished stream, recorded once against the target that served it (cost metrics, deployment, tenant and
+     * tag budgets). Called on completion, whether or not the routing summary goes out.
+     */
+    private CostCalculator.Cost settleStreamCost(CallState st, StreamRun run) {
+        ProviderResolution served = run.lastTarget;
+        if (served == null || run.usage == null) {
+            return null;
+        }
+        var c = adjusted(served.resolvedProvider(), CostCalculator.of(router.deployments().price(served).orElse(null), run.usage));
+        if (c != null) {
+            metrics.cost(served.resolvedProvider(), served.resolvedModel(), c.total(), st.processed.getTenantId());
+            recordSpend(served, c.total());
+            recordRequestSpend(st.processed, c.total());
+        }
+        return c;
     }
 
     /** State and recursion of one streaming request. */
@@ -1286,7 +1316,7 @@ public class LlmGateway {
                         target.resolvedProvider(), target.resolvedModel()));
                 contextWindow.check(candidate, target.resolvedProvider(), target.resolvedModel(),
                         router.deployments().maxInputTokensOf(target));
-                LlmChatRequest routed = affinityHeader(capabilityCheck(candidate, target), target);
+                LlmChatRequest routed = affinityHeader(forwardClientHeaders(capabilityCheck(candidate, target), target), target);
                 int attemptNo = st.attempts.getAndIncrement();
                 if (props.getTesting().isMocksEnabled()) {
                     Optional<LlmException> mock = MockFailures.forAttempt(routed, target.resolvedProvider(),
@@ -1524,6 +1554,7 @@ public class LlmGateway {
                                Set<String> tags, java.util.function.Function<ProviderResolution, R> invoke) {
         Duration limit = secondsToDuration(timeout);
         Integer override = numRetries == null ? null : Math.max(0, numRetries);
+        router.admitOp(provider, model, timeout, tags);
         ProviderResolution primary = resolveOp(provider, model, cap, router.effectiveTags(tags));
         List<String> keys = new ArrayList<>();
         if (model != null && !model.isBlank()) {
@@ -1771,12 +1802,7 @@ public class LlmGateway {
 
     /** As above with a per-request timeout in seconds (null = adapter's own timeouts). */
     public OpResult<LlmTranscriptionResponse> transcribeWithMeta(LlmTranscriptionRequest request, Integer numRetries, Double timeout) {
-        return callOpMeta(LlmCapability.AUDIO_TRANSCRIPTION, request.getProvider(), request.getModel(), numRetries, timeout, r -> {
-            LlmTranscriptionRequest routed = new LlmTranscriptionRequest(r.resolvedProvider(),
-                    modelOr(r, request.getModel()), request.getAudioResource(), request.getLanguage(),
-                    request.getPrompt(), request.getResponseFormat(), request.getTemperature());
-            return r.adapter().transcribe(routed);
-        });
+        return transcribeWithMeta(request, numRetries, timeout, Set.of());
     }
 
     public LlmTranscriptionResponse transcribe(LlmTranscriptionRequest request) {
@@ -1823,6 +1849,29 @@ public class LlmGateway {
                     request.getInput(), request.getVoice(), request.getSpeed(), request.getResponseFormat());
             return r.adapter().textToSpeech(routed);
         });
+    }
+
+    /** As above with routing tags: the non-chat call loop (retries, fallbacks, cooldowns, queue). Not cached. */
+    public OpResult<LlmTranscriptionResponse> transcribeWithMeta(LlmTranscriptionRequest request, Integer numRetries,
+            Double timeout, Set<String> tags) {
+        return callOpMeta(LlmCapability.AUDIO_TRANSCRIPTION, request.getProvider(), request.getModel(), numRetries, timeout,
+                tags, r -> {
+                    LlmTranscriptionRequest routed = new LlmTranscriptionRequest(r.resolvedProvider(),
+                            modelOr(r, request.getModel()), request.getAudioResource(), request.getLanguage(),
+                            request.getPrompt(), request.getResponseFormat(), request.getTemperature());
+                    return r.adapter().transcribe(routed);
+                });
+    }
+
+    /**
+     * Cost of a transcription (LiteLLM {@code cost/transcription}): per second of audio when the response gives its
+     * duration; null when the duration or the price is unknown (the audio is not decoded to measure it).
+     */
+    public Double transcriptionCostOfServed(String servedBy, LlmTranscriptionResponse response) {
+        if (response == null || response.getDuration() == null || response.getDuration() <= 0) {
+            return null;
+        }
+        return secondCostOfServed(servedBy, response.getDuration());
     }
 
     public LlmTtsResponse textToSpeech(LlmTtsRequest request) {

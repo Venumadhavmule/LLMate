@@ -101,10 +101,16 @@ public class DeploymentRegistry {
     /** Upper bound of groups created on demand from patterns (a client could send any model name). */
     private static final int MAX_DYNAMIC_GROUPS = 500;
     private int dynamicGroups;
+    /** Told each deployment of a group created on demand (implicit or pattern), so the gateway can set its cooldown and solo rule. */
+    private java.util.function.Consumer<Deployment> dynamicListener = d -> { };
     private final DoubleSupplier random;
     private final SelectionStrategy strategy;
     /** Deployment id to its {@code tag-regex} patterns (only the deployments that have some). */
     private final Map<String, List<java.util.regex.Pattern>> tagPatterns = new HashMap<>();
+    /** Lower-case groups with {@code enable-tag-filtering: false}: requests ignore their tags. */
+    private final Set<String> tagFilterOff = new java.util.HashSet<>();
+    /** Lower-case groups with an {@code allow-fail-open} deployment: no tag match falls to the untagged deployments. */
+    private final Set<String> failOpenGroups = new java.util.HashSet<>();
     private final String customName;
     private final Map<String, String> groupCustomNames = new HashMap<>();
     private volatile Map<String, DeploymentSelector> selectors = Map.of();
@@ -330,6 +336,13 @@ public class DeploymentRegistry {
         byGroup = copy;
     }
 
+    /** Refuses a configured number that is NaN, infinite or negative, naming the entry and the field. */
+    static void requireFiniteNonNegative(String where, String field, Double v) {
+        if (v != null && (Double.isNaN(v) || Double.isInfinite(v) || v < 0)) {
+            throw new IllegalStateException(where + ": '" + field + "' must be a finite number >= 0, got " + v);
+        }
+    }
+
     /** Validates one model-list entry and registers its deployment (and adapter) into {@code target}. */
     private void registerEntry(LlmateProperties.ModelEntry e, String where, Map<String, List<Entry>> target) {
         if (e.getName() == null || e.getName().isBlank() || e.getModel() == null || e.getModel().isBlank()) {
@@ -343,9 +356,16 @@ public class DeploymentRegistry {
         if (e.getBaseUrl() == null || e.getBaseUrl().isBlank()) {
             throw new IllegalStateException(where + ": 'base-url' is required");
         }
-        if (e.getWeight() != null && !(e.getWeight() > 0)) {
-            throw new IllegalStateException(where + ": 'weight' must be > 0");
+        if (e.getWeight() != null && (!(e.getWeight() > 0) || Double.isInfinite(e.getWeight()))) {
+            throw new IllegalStateException(where + ": 'weight' must be a finite number > 0");
         }
+        // NaN and infinite prices or budgets would pass the > / < checks below and corrupt every cost (LiteLLM deployment_numbers)
+        requireFiniteNonNegative(where, "max-budget", e.getMaxBudget());
+        requireFiniteNonNegative(where, "cost-per-million-tokens", e.getCostPerMillionTokens());
+        requireFiniteNonNegative(where, "input-cost-per-million", e.getInputCostPerMillion());
+        requireFiniteNonNegative(where, "output-cost-per-million", e.getOutputCostPerMillion());
+        requireFiniteNonNegative(where, "cache-read-cost-per-million", e.getCacheReadCostPerMillion());
+        requireFiniteNonNegative(where, "cache-write-cost-per-million", e.getCacheWriteCostPerMillion());
         String group = e.getName().trim();
         int n = perGroup.merge(group.toLowerCase(Locale.ROOT), 1, Integer::sum);
         String id = (e.getId() != null && !e.getId().isBlank() ? e.getId().trim() : group + "-" + n)
@@ -385,6 +405,13 @@ public class DeploymentRegistry {
         }
         if (!patterns.isEmpty()) {
             tagPatterns.put(id, List.copyOf(patterns));
+        }
+        // group-level tag settings are read from every deployment of the group, healthy or not
+        if (Boolean.FALSE.equals(e.getEnableTagFiltering())) {
+            tagFilterOff.add(groupKey(group));
+        }
+        if (e.isAllowFailOpen()) {
+            failOpenGroups.add(groupKey(group));
         }
         LlmProviderAdapter adapter = f.create(d, hardLimit);
         providers.register(adapter);
@@ -621,6 +648,15 @@ public class DeploymentRegistry {
         return name.substring(pre.length(), name.length() - suf.length());
     }
 
+    /** Registers the listener called for every deployment of a group created on demand (replaces the previous one). */
+    public synchronized void onDynamicDeployment(java.util.function.Consumer<Deployment> listener) {
+        this.dynamicListener = listener == null ? d -> { } : listener;
+    }
+
+    private void announceDynamic(String key) {
+        deployments(key).forEach(dynamicListener);
+    }
+
     /** Creates, on first use, the group {@code name} from the most specific matching pattern; false when none matches. */
     private synchronized boolean materialize(String name) {
         if (patterns.isEmpty() || name.isBlank()) {
@@ -649,6 +685,7 @@ public class DeploymentRegistry {
                 registerEntry(pat, "pattern '" + oldName + "'", copy);
                 byGroup = copy;
                 dynamicGroups++;
+                announceDynamic(key);
                 return true;
             } catch (IllegalStateException | IllegalArgumentException ex) {
                 log.warn("LLMate: pattern '{}' could not serve '{}': {}", oldName, name, ex.getMessage());
@@ -690,6 +727,7 @@ public class DeploymentRegistry {
         copy.put(key, List.of(new Entry(d, new ProviderResolution(adapter.get(), adapter.get().providerId(), model, key))));
         byGroup = copy;
         dynamicGroups++;
+        announceDynamic(key);
         return true;
     }
 
@@ -747,7 +785,14 @@ public class DeploymentRegistry {
         return false;
     }
 
+    private static String groupKey(String group) {
+        return group == null ? "" : group.toLowerCase(Locale.ROOT);
+    }
+
     List<Entry> filterByTags(List<Entry> all, Set<String> requestTags) {
+        if (all.isEmpty() || tagFilterOff.contains(groupKey(all.get(0).deployment().group()))) {
+            return all;
+        }
         Set<String> any = new java.util.HashSet<>(), must = new java.util.HashSet<>(), not = new java.util.HashSet<>();
         for (String t : requestTags) {
             if (t.startsWith("!") && t.length() > 1) not.add(t.substring(1));
@@ -759,6 +804,11 @@ public class DeploymentRegistry {
             List<Entry> tagged = cur.stream().filter(e -> hasAny(e, any)).toList();
             if (tagged.isEmpty()) {
                 tagged = cur.stream().filter(e -> e.deployment().tags().contains("default")).toList();
+            }
+            // allow-fail-open: no default either, and no unknown "&" tag hiding a narrower answer -> the untagged deployments
+            if (tagged.isEmpty() && failOpenGroups.contains(groupKey(all.get(0).deployment().group()))
+                    && must.stream().allMatch(m -> all.stream().anyMatch(e -> hasAny(e, Set.of(m))))) {
+                tagged = cur.stream().filter(e -> e.deployment().tags().isEmpty()).toList();
             }
             cur = tagged.isEmpty() ? cur : tagged;
         }
@@ -1318,7 +1368,23 @@ public class DeploymentRegistry {
         if (e.getOrganization() != null && !e.getOrganization().isBlank()) {
             o.put(Deployment.ORGANIZATION, e.getOrganization().trim());
         }
+        if (e.getAzureAdToken() != null && !e.getAzureAdToken().isBlank()) {
+            o.put(Deployment.AZURE_AD_TOKEN, e.getAzureAdToken().trim());
+        }
+        LlmateProperties.AzureAd ad = e.getAzureAd();
+        if (ad != null) {
+            putIfNotBlank(o, Deployment.AZURE_AD_TENANT_ID, ad.getTenantId());
+            putIfNotBlank(o, Deployment.AZURE_AD_CLIENT_ID, ad.getClientId());
+            putIfNotBlank(o, Deployment.AZURE_AD_CLIENT_SECRET, ad.getClientSecret());
+            putIfNotBlank(o, Deployment.AZURE_AD_LOGIN_URL, ad.getLoginUrl());
+        }
         return o;
+    }
+
+    private static void putIfNotBlank(Map<String, String> o, String key, String v) {
+        if (v != null && !v.isBlank()) {
+            o.put(key, v.trim());
+        }
     }
 
     /** Catalogue entry of a deployment: its {@code model-info-key} if set, else {@code providerType/model}. */

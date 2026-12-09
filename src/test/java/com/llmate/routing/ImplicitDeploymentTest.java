@@ -32,10 +32,25 @@ class ImplicitDeploymentTest {
     }
 
     @Test
-    void offByDefaultAndUnknownProviderIsLeftAlone() {
+    void onByDefaultOptOutKeepsThePlainShorthandAndUnknownProviderIsLeftAlone() {
+        assertThat(new LlmateProperties().getRouting().isImplicitDeployments()).isTrue();
         assertThat(router(false).resolve(null, "openai/gpt-4o").group()).isNull();
         LlmRouter r = router(true);
         r.deployments().materializeImplicit("nope/x");
         assertThat(r.deployments().isGroup("nope/x")).isFalse();
+    }
+
+    @Test
+    void explicitProviderAndModelGoThroughTheImplicitDeploymentToo() {
+        LlmRouter r = router(true);
+        ProviderResolution res = r.resolve("openai", "gpt-4o");
+        assertThat(res.describe()).isEqualTo("openai/gpt-4o");
+        assertThat(res.group()).isEqualTo("openai/gpt-4o");
+        assertThat(r.deployments().isGroup("openai/gpt-4o")).isTrue();
+    }
+
+    @Test
+    void explicitFormStaysPlainWhenImplicitDeploymentsAreOff() {
+        assertThat(router(false).resolve("openai", "gpt-4o").group()).isNull();
     }
 }

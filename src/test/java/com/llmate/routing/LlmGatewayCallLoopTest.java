@@ -141,6 +141,24 @@ class LlmGatewayCallLoopTest {
     }
 
     @Test
+    void aTimedOutStreamCancelsItsUpstreamSubscription() {
+        java.util.concurrent.atomic.AtomicInteger cancelled = new java.util.concurrent.atomic.AtomicInteger();
+        FakeAdapter a = new FakeAdapter("openai").thenStream(() -> Flux.concat(
+                Flux.just(LlmStreamChunk.token("s", "openai", "m", "partial")), Flux.<LlmStreamChunk>never())
+                .doOnCancel(cancelled::incrementAndGet));
+        Rig r = new Rig().configure(p -> {
+            p.getRouting().setDefaultProvider("openai");
+            p.getRouting().setDefaultModel("m");
+            p.getRouting().setStreamIdleTimeout(Duration.ofMillis(100));
+            p.getRouting().getRetry().setNumRetries(0);
+        }).build(a);
+        LlmChatRequest req = LlmChatRequest.builder().provider("openai").model("gpt-4o").userMessage("hi").build();
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> r.gateway.chatStream(req).collectList().block(Duration.ofSeconds(5)));
+        assertThat(cancelled.get()).as("the HTTP exchange behind the Flux is released").isEqualTo(1);
+    }
+
+    @Test
     void streamTimeoutOptionFallsBackToTimeout() {
         LlmChatRequest t = LlmChatRequest.builder().userMessage("x").providerOptions(Map.of("timeout", 3)).build();
         LlmChatRequest s = LlmChatRequest.builder().userMessage("x")

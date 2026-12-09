@@ -79,6 +79,37 @@ class TenantTagBudgetTest {
         gateway.chat(as(null, "team-b")); // another tag is not affected
     }
 
+    /** A streamed call is pre-checked like a blocking one, and its usage settles the spend the same way. */
+    private void streamOnce(LlmChatRequest r) {
+        factory.made.get("g-1").thenStream(() -> reactor.core.publisher.Flux.fromIterable(List.of(
+                com.llmate.model.LlmStreamChunk.token("s", "g-1", "m", "hi"),
+                com.llmate.model.LlmStreamChunk.done("s", "g-1", "m",
+                        com.llmate.model.LlmUsage.of(1, 1))))); // the same 4.0 per call as the blocking tests
+        gateway.chatStream(r).collectList().block(java.time.Duration.ofSeconds(5));
+    }
+
+    @Test
+    void aStreamUnderATenantBudgetIsRefusedOnceSpent() {
+        setup(p -> p.getRouting().getTenantBudgets().put("acme", budget(3.0)));
+        streamOnce(as("acme"));
+        assertThat(router.deployments().budgets().spent("tenant:acme")).isEqualTo(4.0);
+        assertThatThrownBy(() -> gateway.chatStream(as("acme")).collectList().block(java.time.Duration.ofSeconds(5)))
+                .isInstanceOf(LlmBudgetExceededException.class).hasMessageContaining("tenant:acme");
+        assertThat(factory.made.get("g-1").calls).hasSize(1); // the refused stream never reached the provider
+    }
+
+    @Test
+    void aStreamUnderATagBudgetIsRefusedOnlyForThatTag() {
+        setup(p -> p.getRouting().getTagBudgets().put("team-a", budget(3.0)));
+        streamOnce(as(null, "team-a"));
+        assertThat(router.deployments().budgets().spent("tag:team-a")).isEqualTo(4.0);
+        assertThatThrownBy(() -> gateway.chatStream(as(null, "team-a")).collectList().block(java.time.Duration.ofSeconds(5)))
+                .isInstanceOf(LlmBudgetExceededException.class).hasMessageContaining("tag:team-a");
+        factory.made.get("g-1").thenStream(() -> reactor.core.publisher.Flux.fromIterable(List.of(
+                com.llmate.model.LlmStreamChunk.done("s", "g-1", "m", com.llmate.model.LlmUsage.empty()))));
+        gateway.chatStream(as(null, "team-b")).collectList().block(java.time.Duration.ofSeconds(5)); // another tag is served
+    }
+
     @Test
     void aBudgetNeedsAPositiveLimit() {
         assertThatThrownBy(() -> setup(p -> p.getRouting().getTenantBudgets().put("acme", budget(0))))

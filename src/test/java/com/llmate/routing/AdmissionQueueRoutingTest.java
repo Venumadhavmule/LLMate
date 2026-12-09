@@ -45,6 +45,27 @@ class AdmissionQueueRoutingTest {
     }
 
     @Test
+    void nonChatCallsWaitAndTimeOutLikeChat() throws Exception {
+        LlmRouter r = router(true, Duration.ofSeconds(5));
+        var st = r.deployments().stats();
+        st.begin("g-1/m");
+        Thread t = new Thread(() -> r.admitOp(null, "g", null, null));
+        t.start();
+        while (r.admission().waiting("g") == 0) Thread.sleep(2);
+        st.end("g-1/m", 10);
+        t.join(2000);
+        assertThat(t.isAlive()).isFalse();
+        // a saturated group and a short request timeout: 429 after the timeout, not the queue's maximum
+        st.begin("g-1/m");
+        long t0 = System.nanoTime();
+        assertThatThrownBy(() -> r.admitOp(null, "g", 0.05, null)).isInstanceOf(LlmRateLimitException.class);
+        assertThat((System.nanoTime() - t0) / 1_000_000).isLessThan(2000);
+        // provider/model targets and unknown groups never wait
+        r.admitOp("openai", "g", null, null);
+        r.admitOp(null, "not-a-group", null, null);
+    }
+
+    @Test
     void waitsUntilARequestEndsThenGoes() throws Exception {
         LlmRouter r = router(true, Duration.ofSeconds(5));
         var st = r.deployments().stats();

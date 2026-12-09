@@ -86,6 +86,9 @@ public class RoutingMetrics {
             io.micrometer.core.instrument.Gauge.builder("llmate.router.queue.waiting", queue,
                     q -> q.waiting(g)).tag("group", g).register(registry);
         }
+        // llmate.router.queue.wait{group}: time spent in the line, served or timed out
+        queue.onWaitEnd((g, ms) -> io.micrometer.core.instrument.Timer.builder("llmate.router.queue.wait")
+                .tag("group", g).register(registry).record(ms, java.util.concurrent.TimeUnit.MILLISECONDS));
     }
 
     /** No-op instance for tests. */

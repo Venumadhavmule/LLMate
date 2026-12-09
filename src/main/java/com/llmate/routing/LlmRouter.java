@@ -131,6 +131,28 @@ public class LlmRouter {
         }
     }
 
+    /**
+     * Same wait for a non-chat call (embeddings, images, speech, moderation) on a model group, at the default priority;
+     * {@code timeoutSeconds} (the request's own timeout) caps the wait. Does nothing for a plain provider/model target.
+     */
+    public void admitOp(String provider, String group, Double timeoutSeconds, Set<String> tags) {
+        var q = props.getRouting().getQueue();
+        if (!q.isEnabled() || provider != null || group == null || !deployments.isGroup(group)) {
+            return;
+        }
+        long wait = q.getMaxWait() == null ? 0 : q.getMaxWait().toMillis();
+        if (timeoutSeconds != null && timeoutSeconds > 0) {
+            wait = Math.min(wait, (long) (timeoutSeconds * 1000));
+        }
+        Set<String> effective = effectiveTags(tags);
+        try {
+            admission.await(group.toLowerCase(Locale.ROOT), q.getDefaultPriority(), wait,
+                    () -> deployments.groupBlocked(group, coolingDown, effective));
+        } catch (AdmissionQueue.TimedOut e) {
+            throw new com.llmate.exception.LlmRateLimitException(e.getMessage());
+        }
+    }
+
     public FallbackChains fallbackChains() {
         return fallbackChains;
     }
@@ -324,7 +346,25 @@ public class LlmRouter {
 
     /** Request tags, else the configured default tags (lower case). */
     public Set<String> effectiveTags(LlmChatRequest request) {
-        return withDefaultTags(requestTags(request));
+        return withDefaultTags(routable(requestTags(request)));
+    }
+
+    /**
+     * With {@code llmate.routing.tag-routing-prefix} set, only the tags starting with it route, the prefix stripped
+     * (LiteLLM {@code tag_routing_prefix}); the others are metadata. Without it, every tag routes.
+     */
+    Set<String> routable(Set<String> tags) {
+        String prefix = props.getRouting().getTagRoutingPrefix();
+        if (prefix == null || prefix.isEmpty() || tags.isEmpty()) {
+            return tags;
+        }
+        Set<String> out = new HashSet<>();
+        for (String t : tags) {
+            if (t.startsWith(prefix) && t.length() > prefix.length()) {
+                out.add(t.substring(prefix.length()));
+            }
+        }
+        return out;
     }
 
     /** Tags given as a plain list (non-chat endpoints), normalised, else the configured default tags. */
@@ -337,7 +377,7 @@ public class LlmRouter {
                 }
             }
         }
-        return withDefaultTags(t);
+        return withDefaultTags(routable(t));
     }
 
     private Set<String> withDefaultTags(Set<String> tags) {
@@ -511,6 +551,14 @@ public class LlmRouter {
         if (provider != null && model != null) {
             Optional<LlmProviderAdapter> adapter = registry.find(provider);
             if (adapter.isPresent()) {
+                // the explicit form goes through the same implicit deployment as the shorthand (stats, cooldown, limits)
+                if (routing.isImplicitDeployments() && deployments.materializeImplicit(provider + "/" + model)) {
+                    Optional<ProviderResolution> via = deployments.pick(provider + "/" + model, coolingDown);
+                    if (via.isPresent()) {
+                        log.debug("Router [explicit via implicit deployment]: → {}", via.get().describe());
+                        return via.get();
+                    }
+                }
                 log.debug("Router [explicit]: → {}/{}", provider, model);
                 return new ProviderResolution(adapter.get(), adapter.get().providerId(), model);
             }

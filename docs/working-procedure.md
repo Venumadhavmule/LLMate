@@ -31,7 +31,7 @@ flowchart TD
         Reg --> Compat["12x OpenAiCompatibleAdapters (Groq, DeepSeek, etc.)"]:::provider
     end
     
-    Filters --> Resilience["Resilience4j (Retry / Circuit Breaker)"]:::aux
+    Filters --> Resilience["RetryPolicy / Cooldowns / Fallbacks"]:::aux
     Filters --> Metrics["Micrometer (Prometheus Metrics)"]:::aux
 ```
 
@@ -125,7 +125,7 @@ LLMate utilizes **Spring AI 1.0.0-M6**, orchestrated via the `spring-ai-bom`.
 
 1. **Dependency Management:** The POM imports the BOM to unify versions across all Spring AI starters, preventing classpath conflicts.
 2. **Starters (`spring-ai-*-spring-boot-starter`):** Includes OpenAI, Anthropic, Ollama, and Mistral. Each starter auto-configures its underlying connection beans conditionally.
-3. **Resilience4j:** Integrated (`resilience4j-spring-boot3`) to provide custom retry blocks and rate limiters natively.
+3. **Resilience:** the router's own `RetryPolicy`, cooldowns and fallback chains (no Resilience4j); the shared store has its own circuit breaker (`GuardedStore`).
 4. **Actuator & Micrometer:** Configured for automatic export of health metrics and Prometheus-scraped endpoint observations.
 
 ## Adding a New Provider

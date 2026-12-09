@@ -157,8 +157,10 @@ public class LlmController {
 
     @PostMapping("/chat")
     public ResponseEntity<ChatResponseDto> chat(@RequestBody ChatRequestDto body,
-            @org.springframework.web.bind.annotation.RequestHeader(value = "Cache-Control", required = false) String cacheControl) {
+            @org.springframework.web.bind.annotation.RequestHeader(value = "Cache-Control", required = false) String cacheControl,
+            @org.springframework.web.bind.annotation.RequestHeader Map<String, String> headers) {
         applyCacheControlHeader(body, cacheControl);
+        applyClientHeaders(body, headers);
         log.debug("POST /api/v1/chat  model={} messages={}", body.getModel(),
                 body.getMessages() != null ? body.getMessages().size() : 0);
         LlmChatResponse response = gateway.chat(toRequest(body));
@@ -255,7 +257,9 @@ public class LlmController {
      * </pre>
      */
     @PostMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public ResponseEntity<Flux<String>> chatStream(@RequestBody ChatRequestDto body) {
+    public ResponseEntity<Flux<String>> chatStream(@RequestBody ChatRequestDto body,
+            @org.springframework.web.bind.annotation.RequestHeader Map<String, String> headers) {
+        applyClientHeaders(body, headers);
         log.debug("POST /api/v1/chat/stream  model={}", body.getModel());
         var plan = gateway.chatStreamPlan(toRequest(body));
         return ResponseEntity.ok().header("x-llmate-primary", plan.primary())
@@ -286,7 +290,9 @@ public class LlmController {
      */
     @PostMapping(value = "/chat/stream/json", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public ResponseEntity<Flux<org.springframework.http.codec.ServerSentEvent<Map<String, Object>>>> chatStreamJson(
-            @RequestBody ChatRequestDto body) {
+            @RequestBody ChatRequestDto body,
+            @org.springframework.web.bind.annotation.RequestHeader Map<String, String> headers) {
+        applyClientHeaders(body, headers);
         log.debug("POST /api/v1/chat/stream/json  model={}", body.getModel());
         var plan = gateway.chatStreamPlan(toRequest(body));
         return ResponseEntity.ok().header("x-llmate-primary", plan.primary()).body(plan.flux()
@@ -704,6 +710,62 @@ public class LlmController {
     }
 
     // ==============================================================
+    // POST /api/v1/audio/transcriptions — Speech-to-text (OpenAI multipart shape)
+    // ==============================================================
+
+    @PostMapping(value = "/audio/transcriptions", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<?> transcribe(
+            @org.springframework.web.bind.annotation.RequestPart("file") org.springframework.web.multipart.MultipartFile file,
+            @org.springframework.web.bind.annotation.RequestParam(value = "model", required = false) String model,
+            @org.springframework.web.bind.annotation.RequestParam(value = "provider", required = false) String provider,
+            @org.springframework.web.bind.annotation.RequestParam(value = "language", required = false) String language,
+            @org.springframework.web.bind.annotation.RequestParam(value = "prompt", required = false) String prompt,
+            @org.springframework.web.bind.annotation.RequestParam(value = "response_format", required = false) String responseFormat,
+            @org.springframework.web.bind.annotation.RequestParam(value = "temperature", required = false) Float temperature,
+            @org.springframework.web.bind.annotation.RequestParam(value = "tags", required = false) List<String> tags,
+            @org.springframework.web.bind.annotation.RequestParam(value = "num_retries", required = false) Integer numRetries,
+            @org.springframework.web.bind.annotation.RequestParam(value = "timeout", required = false) Double timeout)
+            throws java.io.IOException {
+        log.info(">> POST /api/v1/audio/transcriptions provider={} model={} bytes={}", provider, model,
+                file == null ? 0 : file.getSize());
+        if (file == null || file.isEmpty()) {
+            return ResponseEntity.badRequest().body(ErrorDto.of("InvalidRequest", "file is required"));
+        }
+        String name = file.getOriginalFilename() == null || file.getOriginalFilename().isBlank() ? "audio"
+                : file.getOriginalFilename();
+        var audio = new org.springframework.core.io.ByteArrayResource(file.getBytes()) {
+            @Override
+            public String getFilename() {
+                return name; // the upstream API reads the format from the file name
+            }
+        };
+        LlmTranscriptionRequest request = new LlmTranscriptionRequest(provider, model != null ? model : "whisper-1",
+                audio, language, prompt, responseFormat != null ? responseFormat : "json", temperature);
+        var meta = gateway.transcribeWithMeta(request, numRetries, timeout, gateway.router().effectiveTags(tags));
+        LlmTranscriptionResponse response = meta.value();
+        var ok = routed(ResponseEntity.ok(), meta);
+        Double cost = gateway.transcriptionCostOfServed(meta.servedBy(), response);
+        gateway.recordSpendOfServed(meta.servedBy(), cost);
+        if (cost != null) {
+            ok.header("x-llmate-response-cost", fmtCost(cost));
+        }
+        var body = new java.util.LinkedHashMap<String, Object>();
+        body.put("text", response.getText());
+        if (response.getLanguage() != null) {
+            body.put("language", response.getLanguage());
+        }
+        if (response.getDuration() != null) {
+            body.put("duration", response.getDuration());
+        }
+        if (response.getSegments() != null) {
+            body.put("segments", response.getSegments());
+        }
+        body.put("provider", response.getProvider());
+        body.put("model", response.getModel());
+        return ok.contentType(MediaType.APPLICATION_JSON).body(body);
+    }
+
+    // ==============================================================
     // POST /api/v1/moderation — Content moderation
     // ==============================================================
 
@@ -808,6 +870,24 @@ public class LlmController {
     // ==============================================================
     // Exception Handlers
     // ==============================================================
+
+    /**
+     * Stores the client headers a model group may forward under {@code providerOptions.client_headers}; the gateway
+     * picks the targets that get them ({@code routing.forward-client-headers}). Explicit providerOptions win.
+     */
+    public static void applyClientHeaders(ChatRequestDto body, Map<String, String> headers) {
+        Map<String, String> forwardable = com.llmate.routing.ClientHeaders.forwardable(headers);
+        if (forwardable.isEmpty() || (body.getProviderOptions() != null && body.getProviderOptions().containsKey(
+                com.llmate.routing.ClientHeaders.OPTION))) {
+            return;
+        }
+        Map<String, Object> opts = new LinkedHashMap<>();
+        if (body.getProviderOptions() != null) {
+            opts.putAll(body.getProviderOptions());
+        }
+        opts.put(com.llmate.routing.ClientHeaders.OPTION, forwardable);
+        body.setProviderOptions(opts);
+    }
 
     /** Folds the typed {@code cache} field and the {@code Cache-Control} header into {@code providerOptions.cache}; explicit providerOptions win. */
     static void applyCacheControlHeader(ChatRequestDto body, String header) {

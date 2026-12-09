@@ -13,6 +13,13 @@ public record Deployment(String id, String group, String providerType, String mo
     /** Option keys of {@link #options()}. */
     public static final String API_VERSION = "api-version";
     public static final String ORGANIZATION = "organization";
+    /** Azure Entra ID: a static bearer token, sent instead of the {@code api-key}. */
+    public static final String AZURE_AD_TOKEN = "azure-ad-token";
+    /** Azure Entra ID client-credentials grant ({@code azure-ad.*} of a model-list entry). */
+    public static final String AZURE_AD_TENANT_ID = "azure-ad.tenant-id";
+    public static final String AZURE_AD_CLIENT_ID = "azure-ad.client-id";
+    public static final String AZURE_AD_CLIENT_SECRET = "azure-ad.client-secret";
+    public static final String AZURE_AD_LOGIN_URL = "azure-ad.login-url";
 
     public Deployment {
         tags = tags == null ? java.util.Set.of() : java.util.Set.copyOf(tags);

@@ -16,7 +16,10 @@ import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.openai.OpenAiChatModel;
+import org.springframework.ai.embedding.EmbeddingRequest;
 import org.springframework.ai.openai.OpenAiChatOptions;
+import org.springframework.ai.openai.OpenAiEmbeddingModel;
+import org.springframework.ai.openai.OpenAiEmbeddingOptions;
 import reactor.core.publisher.Flux;
 
 import java.time.Instant;
@@ -51,6 +54,7 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
   private static final Logger log = LoggerFactory.getLogger(OpenAiCompatibleProviderAdapter.class);
 
   protected final OpenAiChatModel chatModel;
+  protected final OpenAiEmbeddingModel embeddingModel;
 
   protected OpenAiCompatibleProviderAdapter(String apiKey, String baseUrl) {
     this(apiKey, baseUrl, null);
@@ -64,6 +68,13 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
   /** {@code customizer} (nullable) may set further client options (organization, Azure) before the model is built. */
   protected OpenAiCompatibleProviderAdapter(String apiKey, String baseUrl, java.time.Duration httpTimeout,
       java.util.function.Consumer<OpenAiChatOptions.Builder> customizer) {
+    this(apiKey, baseUrl, httpTimeout, customizer, null);
+  }
+
+  /** {@code embeddingCustomizer} (nullable) sets the embedding client options (Azure deployment and version). */
+  protected OpenAiCompatibleProviderAdapter(String apiKey, String baseUrl, java.time.Duration httpTimeout,
+      java.util.function.Consumer<OpenAiChatOptions.Builder> customizer,
+      java.util.function.Consumer<OpenAiEmbeddingOptions.Builder> embeddingCustomizer) {
     // The router owns retries: do not let the SDK retry underneath it.
     var opts = OpenAiChatOptions.builder()
         .baseUrl(baseUrl).apiKey(apiKey).maxRetries(0)
@@ -75,6 +86,14 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
       customizer.accept(opts);
     }
     this.chatModel = OpenAiChatModel.builder().options(opts.build()).build();
+    var embOpts = OpenAiEmbeddingOptions.builder().baseUrl(baseUrl).apiKey(apiKey).maxRetries(0);
+    if (httpTimeout != null) {
+      embOpts.timeout(httpTimeout);
+    }
+    if (embeddingCustomizer != null) {
+      embeddingCustomizer.accept(embOpts);
+    }
+    this.embeddingModel = OpenAiEmbeddingModel.builder().options(embOpts.build()).build();
     log.info("LLMate >> {} provider ready -> {}", displayName(), baseUrl);
   }
 
@@ -86,6 +105,26 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
       LlmChatResponse result = mapResponse(request, response);
       log.debug("{} [OK] chat tokens={}", providerId(), result.getUsage().getTotalTokens());
       return result;
+    } catch (Exception ex) {
+      throw mapException(ex);
+    }
+  }
+
+  /** Embeddings on the same endpoint ({@code POST /embeddings}); only advertised when the subclass declares EMBEDDINGS. */
+  @Override
+  public LlmEmbeddingResponse embed(LlmEmbeddingRequest request) {
+    log.debug("{} > embed model={} inputs={}", providerId(), request.getModel(), request.getInputs().size());
+    try {
+      OpenAiEmbeddingOptions options = OpenAiEmbeddingOptions.builder().model(request.getModel()).build();
+      var response = embeddingModel.call(new EmbeddingRequest(request.getInputs(), options));
+      List<float[]> vectors = new ArrayList<>();
+      response.getResults().forEach(r -> vectors.add(r.getOutput()));
+      int promptTokens = 0;
+      if (response.getMetadata() != null && response.getMetadata().getUsage() != null
+          && response.getMetadata().getUsage().getPromptTokens() != null) {
+        promptTokens = response.getMetadata().getUsage().getPromptTokens().intValue();
+      }
+      return new LlmEmbeddingResponse(providerId(), request.getModel(), vectors, LlmUsage.of(promptTokens, 0));
     } catch (Exception ex) {
       throw mapException(ex);
     }

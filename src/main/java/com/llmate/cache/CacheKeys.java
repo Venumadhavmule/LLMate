@@ -14,7 +14,7 @@ public final class CacheKeys {
 
     /** providerOptions that do not change the model output: never part of the key. */
     private static final Set<String> NON_SEMANTIC = Set.of("cache", "include_routing", "timeout", "stream_timeout",
-            "stream_idle_timeout", "num_retries", "tags", "session_id", "priority", "http_headers");
+            "stream_idle_timeout", "num_retries", "tags", "session_id", "priority", "http_headers", "client_headers");
 
     private CacheKeys() { }
 

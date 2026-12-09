@@ -303,17 +303,34 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
                 opts.prompt(request.getPrompt());
             if (request.getTemperature() != null)
                 opts.temperature(request.getTemperature().floatValue());
+            String model = request.getModel() != null ? request.getModel() : "whisper-1";
+            if (wantsVerbose(model, request.getResponseFormat())) {
+                // whisper answers verbose_json with the audio duration, which prices the call per second
+                opts.responseFormat(com.openai.models.audio.AudioResponseFormat.VERBOSE_JSON);
+            }
 
             org.springframework.ai.audio.transcription.AudioTranscriptionPrompt prompt = new org.springframework.ai.audio.transcription.AudioTranscriptionPrompt(
                     request.getAudioResource(), opts.build());
 
             var response = transcriptionModel.get().call(prompt);
-            return new LlmTranscriptionResponse(providerId(), request.getModel(), response.getResult().getOutput(), null,
-                    null,
+            Double duration = null;
+            String language = null;
+            if (response.getMetadata() instanceof org.springframework.ai.openai.metadata.OpenAiAudioTranscriptionResponseMetadata m) {
+                duration = m.getDuration();
+                language = m.getLanguage();
+            }
+            return new LlmTranscriptionResponse(providerId(), request.getModel(), response.getResult().getOutput(), language,
+                    duration,
                     null);
         } catch (Exception ex) {
             throw mapException(providerId(), ex);
         }
+    }
+
+    /** whisper models accept verbose_json (text + duration); gpt-4o-transcribe models only json / text. */
+    static boolean wantsVerbose(String model, String responseFormat) {
+        return model.toLowerCase(java.util.Locale.ROOT).startsWith("whisper")
+                && (responseFormat == null || "json".equals(responseFormat) || "verbose_json".equals(responseFormat));
     }
 
     @Override

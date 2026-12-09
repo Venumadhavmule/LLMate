@@ -74,6 +74,23 @@ public class LlmateProperties {
      * One deployment of a model group ({@code llmate.model-list[n]}, LiteLLM {@code model_list}). Several entries
      * with the same {@code name} form a group the router balances (weighted random) and fails over across.
      */
+    /** Client-credentials settings of an Entra ID deployment ({@code azure-ad.*}). */
+    public static class AzureAd {
+        private String tenantId;
+        private String clientId;
+        private String clientSecret;
+        /** Authority root, default {@code https://login.microsoftonline.com}. */
+        private String loginUrl;
+        public String getTenantId() { return tenantId; }
+        public void setTenantId(String v) { this.tenantId = v; }
+        public String getClientId() { return clientId; }
+        public void setClientId(String v) { this.clientId = v; }
+        public String getClientSecret() { return clientSecret; }
+        public void setClientSecret(String v) { this.clientSecret = v; }
+        public String getLoginUrl() { return loginUrl; }
+        public void setLoginUrl(String v) { this.loginUrl = v; }
+    }
+
     public static class ModelEntry {
         private String name;
         private String id;
@@ -89,6 +106,14 @@ public class LlmateProperties {
         public void setApiVersion(String v) { this.apiVersion = v; }
         public String getOrganization() { return organization; }
         public void setOrganization(String v) { this.organization = v; }
+        /** Azure Entra ID bearer token, sent instead of {@code api-key} (LiteLLM {@code azure_ad_token}). */
+        private String azureAdToken;
+        public String getAzureAdToken() { return azureAdToken; }
+        public void setAzureAdToken(String v) { this.azureAdToken = v; }
+        /** Azure Entra ID client-credentials options (LiteLLM {@code azure_ad_token_provider}); used when no static token is set. */
+        private AzureAd azureAd;
+        public AzureAd getAzureAd() { return azureAd; }
+        public void setAzureAd(AzureAd v) { this.azureAd = v; }
         /** Spend cap of this deployment per {@code budget-duration} (LiteLLM {@code max_budget}); over it the deployment is skipped. */
         private Double maxBudget;
         private java.time.Duration budgetDuration;
@@ -133,6 +158,14 @@ public class LlmateProperties {
         public void setTagRegex(java.util.List<String> v) { this.tagRegex = v == null ? new java.util.ArrayList<>() : v; }
         public java.util.Set<String> getTags() { return tags; }
         public void setTags(java.util.Set<String> v) { this.tags = v == null ? new java.util.LinkedHashSet<>() : v; }
+        /** LiteLLM {@code model_info.enable_tag_filtering}: {@code false} turns tag routing off for the whole model group; unset keeps it on. */
+        private Boolean enableTagFiltering;
+        public Boolean getEnableTagFiltering() { return enableTagFiltering; }
+        public void setEnableTagFiltering(Boolean v) { this.enableTagFiltering = v; }
+        /** LiteLLM {@code model_info.allow_fail_open}: when the tags leave no deployment of the group, untagged deployments take the request. */
+        private boolean allowFailOpen = false;
+        public boolean isAllowFailOpen() { return allowFailOpen; }
+        public void setAllowFailOpen(boolean v) { this.allowFailOpen = v; }
         public String getName() { return name; }
         public void setName(String v) { this.name = v; }
         public String getId() { return id; }
@@ -605,7 +638,7 @@ public class LlmateProperties {
          */
         private boolean strictResolution = false;
         /** A {@code provider/model} shorthand runs as a one-deployment group (stats, cooldown, queue, group logic). */
-        private boolean implicitDeployments = false;
+        private boolean implicitDeployments = true;
 
         /**
          * Hard deployment limits: a deployment at its max-parallel-requests / rpm / tpm is refused with a
@@ -756,8 +789,25 @@ public class LlmateProperties {
 
         /** Tags applied to chat requests that carry no {@code providerOptions.tags} (LiteLLM default tags). */
         private java.util.List<String> defaultTags = new java.util.ArrayList<>();
+
+        /**
+         * LiteLLM {@code tag_routing_prefix}: when set, only request tags starting with it route (the prefix is
+         * stripped); other tags are ignored by routing. Empty: every request tag routes.
+         */
+        private String tagRoutingPrefix = "";
+        public String getTagRoutingPrefix() { return tagRoutingPrefix; }
+        public void setTagRoutingPrefix(String v) { this.tagRoutingPrefix = v == null ? "" : v.trim().toLowerCase(java.util.Locale.ROOT); }
         public java.util.List<String> getDefaultTags() { return defaultTags; }
         public void setDefaultTags(java.util.List<String> v) { this.defaultTags = v == null ? new java.util.ArrayList<>() : v; }
+
+        /**
+         * Model groups whose chat calls get the client's {@code x-*} headers (not {@code x-stainless*}, never
+         * {@code x-llmate-*} or {@code authorization}) and {@code anthropic-beta} forwarded to the provider
+         * (LiteLLM {@code model_group_settings.forward_client_headers_to_llm_api}).
+         */
+        private java.util.List<String> forwardClientHeaders = new java.util.ArrayList<>();
+        public java.util.List<String> getForwardClientHeaders() { return forwardClientHeaders; }
+        public void setForwardClientHeaders(java.util.List<String> v) { this.forwardClientHeaders = v == null ? new java.util.ArrayList<>() : v; }
         public boolean isIgnoreInvalidDeployments() { return ignoreInvalidDeployments; }
         public void setIgnoreInvalidDeployments(boolean v) { this.ignoreInvalidDeployments = v; }
 

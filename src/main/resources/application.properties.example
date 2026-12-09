@@ -238,6 +238,9 @@ llmate.routing.fallbacks[2]=ollama/llama3.2
 # Resolution
 #llmate.routing.auto-detect-provider=true
 #llmate.routing.strict-resolution=false
+# A provider/model shorthand runs as a one-deployment group (cooldowns, limits, stats), like a LiteLLM
+# "provider/*" wildcard deployment. Default true; false keeps the plain call.
+#llmate.routing.implicit-deployments=true
 #llmate.routing.provider-default-models.ollama=llama3.2
 #
 # Failure injection for testing retries/fallbacks: send "providerOptions":
@@ -246,13 +249,12 @@ llmate.routing.fallbacks[2]=ollama/llama3.2
 
 
 # =========================================================
-# RESILIENCE CONFIGURATION
+# RESILIENCE CONFIGURATION (legacy)
 # =========================================================
+# Only retry-max-attempts is still read: attempts - 1 is the default num_retries when
+# llmate.routing.retry.num-retries is unset (prefer that one). retry-wait-duration still binds but
+# is ignored (Resilience4j was removed); the old circuit-breaker keys no longer exist and stop startup.
 llmate.resilience.retry-max-attempts=3
-llmate.resilience.retry-wait-duration=PT1S
-llmate.resilience.circuit-breaker-enabled=true
-llmate.resilience.failure-rate-threshold=50
-llmate.resilience.wait-duration-in-open-state=PT30S
 
 
 # =========================================================

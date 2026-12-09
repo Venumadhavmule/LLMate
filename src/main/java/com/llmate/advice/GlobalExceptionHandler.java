@@ -25,6 +25,13 @@ public class GlobalExceptionHandler {
     return buildResponse(LlmErrorCode.LLM_BAD_REQUEST, ex.getMessage(), null);
   }
 
+  @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+  public ResponseEntity<ErrorDto> handleTooLarge(org.springframework.web.multipart.MaxUploadSizeExceededException ex) {
+    log.warn("Upload too large: {}", ex.getMessage());
+    return ResponseEntity.status(413).body(ErrorDto.of("PayloadTooLarge",
+        "uploaded file is too large (spring.servlet.multipart.max-file-size, default 25MB)"));
+  }
+
   @ExceptionHandler(UnsupportedOperationException.class)
   public ResponseEntity<ErrorDto> handleUnsupported(UnsupportedOperationException ex) {
     log.warn("Unsupported capability: {}", ex.getMessage());

@@ -106,6 +106,13 @@ public final class AdmissionQueue {
     }
 
     private final Map<String, Line> lines = new ConcurrentHashMap<>();
+    /** Called with (group, ms) when a queued request leaves the line, served or timed out. */
+    private volatile java.util.function.BiConsumer<String, Long> waitObserver = (g, ms) -> { };
+
+    /** Observer of each queued wait (time in the line), for {@code llmate.router.queue.wait}. */
+    public void onWaitEnd(java.util.function.BiConsumer<String, Long> observer) {
+        this.waitObserver = observer == null ? (g, ms) -> { } : observer;
+    }
     private final AtomicLong seq = new AtomicLong();
     private final AtomicLong queued = new AtomicLong();
     private final AtomicLong timedOut = new AtomicLong();
@@ -175,7 +182,9 @@ public final class AdmissionQueue {
                 if (line.waiters.isEmpty()) {
                     withdrawHead(group);
                 }
-                waitedMs.addAndGet((System.nanoTime() - start) / 1_000_000);
+                long waited = (System.nanoTime() - start) / 1_000_000;
+                waitedMs.addAndGet(waited);
+                waitObserver.accept(group, waited);
                 line.changed.signalAll(); // the next in line re-checks
             }
         } finally {
