@@ -355,14 +355,14 @@ public class LlmGateway {
 
     /**
      * Where to go after {@code primary} failed with {@code kind}: first the other deployments of its model group
-     * (not for context-window / content-policy failures, which another deployment of the same model would repeat),
-     * then the fallback chain of the failure kind.
+     * (not for content-policy failures, which another deployment of the same model repeats; a context-window failure
+     * tries them too, since their own window may be larger, and each refuses before any call), then the fallback chain.
      */
     private List<ProviderResolution> failoverTargets(LlmFailureKind kind, List<String> keys, ProviderResolution primary,
             Set<String> attempted, java.util.function.Predicate<ProviderResolution> extra,
             Set<String> tags) {
         List<ProviderResolution> out = new java.util.ArrayList<>();
-        if (kind != LlmFailureKind.CONTEXT_WINDOW_EXCEEDED && kind != LlmFailureKind.CONTENT_POLICY) {
+        if (kind != LlmFailureKind.CONTENT_POLICY) {
             List<ProviderResolution> sib = router.deployments().siblings(primary, tags).stream()
                     .filter(r -> !attempted.contains(r.describe()) && (extra == null || extra.test(r))).toList();
             List<ProviderResolution> healthy = sib.stream().filter(r -> !cooldowns.isCoolingDown(r.describe())).toList();
@@ -486,8 +486,9 @@ public class LlmGateway {
         var stats = router.deployments().stats();
         String key = target.describe();
         long t0 = System.nanoTime();
-        stats.begin(key);
-        var reservation = reserveFor(target, routed);
+        var admission = admitAttempt(target, routed);
+        var reservation = admission.reservation();
+        var claim = admission.claim();
         long latency = -1;
         try {
             T r = call.get();
@@ -496,7 +497,7 @@ public class LlmGateway {
             long used = r instanceof com.llmate.model.LlmChatResponse cr && cr.getUsage() != null
                     ? cr.getUsage().getTotalTokens() : 0;
             if (r instanceof com.llmate.model.LlmChatResponse ur) {
-                stats.addUsage(key, ur.getUsage());
+                stats.settleUsage(key, claim, ur.getUsage());
                 if (ur.getUsage() != null) {
                     latency = com.llmate.routing.DeploymentStats.latencySample(latency, ur.getUsage().getCompletionTokens(),
                             props.getRouting().getStrategyArgs().getOrDefault("latency-per-token", 0.0) > 0);
@@ -519,22 +520,36 @@ public class LlmGateway {
             if (reservation != null) {
                 reservation.settle(0); // no-op after a success; refunds a failed call
             }
+            if (claim != null) {
+                claim.refund(); // no-op after a success; refunds a failed call
+            }
             stats.end(key, latency);
         }
     }
 
-    /** Reserves the estimated tokens of {@code routed} on a deployment with a {@code tpm} cap; null otherwise. */
-    private com.llmate.routing.DeploymentStats.Reservation reserveFor(ProviderResolution target, LlmChatRequest routed) {
+    /**
+     * Counts one attempt on {@code target} (in-flight, request window). With hard limits on, the request and token
+     * windows are checked and taken together ({@link DeploymentStats#tryBegin}); a refusal throws before the call.
+     * Returns the token claim when the deployment has a {@code tpm} cap (else null).
+     */
+    private com.llmate.routing.DeploymentStats.Admission admitAttempt(ProviderResolution target, LlmChatRequest routed) {
+        var stats = router.deployments().stats();
+        String key = target.describe();
         if (routed == null || !props.getRouting().isHardLimits()) {
-            return null;
+            stats.begin(key);
+            return new com.llmate.routing.DeploymentStats.Admission(true, null, null);
         }
-        var d = router.deployments().deploymentOf(target.describe());
-        if (d == null || d.tpm() <= 0) {
-            return null;
+        var d = router.deployments().deploymentOf(key);
+        long in = com.llmate.routing.ContextWindowCheck.estimateTokens(routed, routed.getModel());
+        long out = routed.getMaxTokens() != null ? routed.getMaxTokens() : 0;
+        var caps = d == null ? com.llmate.routing.DeploymentStats.Caps.NONE
+                : new com.llmate.routing.DeploymentStats.Caps(d.rpm(), d.tpm(),
+                        router.deployments().extraLimit(d, 0), router.deployments().extraLimit(d, 1));
+        var admission = stats.tryBegin(key, caps, in + out, in, out);
+        if (!admission.accepted()) {
+            throw new LlmRateLimitException("Deployment " + key + " is at its configured limit", stats.untilMinuteReset(), null);
         }
-        long est = com.llmate.routing.ContextWindowCheck.estimateTokens(routed, routed.getModel())
-                + (routed.getMaxTokens() != null ? routed.getMaxTokens() : 0);
-        return router.deployments().stats().reserveTokens(target.describe(), est);
+        return admission;
     }
 
     /** Runs {@code call} bounded by {@code limit} (null = unbounded, runs inline). See {@link #chatWithTimeout}. */
@@ -665,6 +680,9 @@ public class LlmGateway {
         ProviderResolution served = primary;
         LlmChatResponse response = null;
         LlmException primaryError = null;
+        // every target refused by its context window: one error that lists each (LiteLLM ContextWindowExceededError)
+        boolean allWindow = true;
+        List<String> windowDrops = new java.util.ArrayList<>();
         try {
             LlmException cooled = cooledPrimary(st, primary);
             if (cooled != null) {
@@ -674,6 +692,8 @@ public class LlmGateway {
         } catch (LlmException ex) {
             primaryError = ex;
             LlmFailureKind kind = ex.failureKind();
+            allWindow &= kind == LlmFailureKind.CONTEXT_WINDOW_EXCEEDED;
+            windowDrops.add(primary.describe() + ": " + ex.getMessage());
             ProviderResolution from = primary;
             for (ProviderResolution next : failoverTargets(kind, keys, primary, st.attempted, chatUsable(capable(st.processed)), router.effectiveTags(st.processed))) {
                 boolean repick = st.repick && next.group() != null && next.group().equals(from.group());
@@ -695,9 +715,16 @@ public class LlmGateway {
                     break;
                 } catch (LlmException hopError) {
                     primaryError.addSuppressed(hopError);
+                    allWindow &= hopError.failureKind() == LlmFailureKind.CONTEXT_WINDOW_EXCEEDED;
+                    windowDrops.add(next.describe() + ": " + hopError.getMessage());
                     from = next;
                 }
             }
+        }
+        if (response == null && allWindow && windowDrops.size() > 1) {
+            primaryError = new com.llmate.exception.LlmProviderException(primary.resolvedProvider(),
+                    "HTTP 400: no deployment of " + st.group + " fits the prompt: " + String.join("; ", windowDrops),
+                    400, LlmFailureKind.CONTEXT_WINDOW_EXCEEDED, null, primaryError);
         }
 
         if (response != null) {
@@ -837,7 +864,7 @@ public class LlmGateway {
         }
         var r = new ProviderResolution(null, servedBy.substring(0, slash), servedBy.substring(slash + 1));
         Double p = infoOf(r).map(price).orElse(null);
-        return p == null ? null : p * units / perUnits * costFactor(r.resolvedProvider());
+        return p == null ? null : p * units / perUnits * costFactor(r.resolvedProvider()) + fixedAmount(r.resolvedProvider());
     }
 
     private double costFactor(String provider) {
@@ -846,10 +873,22 @@ public class LlmGateway {
         return a == null ? 1d : CostCalculator.factor(a.getDiscount(), a.getMargin());
     }
 
-    /** Applies the configured discount and margin of the provider (or {@code global}) to a computed cost. */
+    /** The configured fixed amount per priced call of the provider (or {@code global}); 0 when none. */
+    private double fixedAmount(String provider) {
+        var adj = props.getRouting().getCostAdjustments();
+        var a = adj.getOrDefault(provider, adj.get("global"));
+        return a == null ? 0d : a.getFixedAmount();
+    }
+
+    /** Applies the configured discount and margin, then the fixed amount, of the provider (or {@code global}) to a computed cost. */
     private CostCalculator.Cost adjusted(String provider, CostCalculator.Cost c) {
+        if (c == null) {
+            return null;
+        }
         double f = costFactor(provider);
-        return c == null || f == 1d ? c : c.scaled(f);
+        CostCalculator.Cost scaled = f == 1d ? c : c.scaled(f);
+        double fixed = fixedAmount(provider);
+        return fixed == 0d ? scaled : scaled.plus(fixed);
     }
 
     /** Cost of a response from the price of the deployment / model that served it; null when unpriced. */
@@ -914,7 +953,8 @@ public class LlmGateway {
             }
         }
         if (props.getRouting().isHardLimits() && router.deployments().limitReached(target.describe())) {
-            throw new LlmRateLimitException("Deployment " + target.describe() + " is at its configured limit");
+            throw new LlmRateLimitException("Deployment " + target.describe() + " is at its configured limit",
+                    router.deployments().stats().untilMinuteReset(), null);
         }
     }
 
@@ -1353,10 +1393,12 @@ public class LlmGateway {
                 long t0 = System.nanoTime();
                 long[] firstChunkMs = { -1 };
                 var reservation = new com.llmate.routing.DeploymentStats.Reservation[1];
+                var claim = new com.llmate.routing.DeploymentStats.TokenClaim[1];
                 upstream = upstream.doOnSubscribe(x -> {
                             metrics.attempt(statKey);
-                            stats.begin(statKey);
-                            reservation[0] = reserveFor(target, routed);
+                            var adm = admitAttempt(target, routed);
+                            reservation[0] = adm.reservation();
+                            claim[0] = adm.claim();
                         })
                         .doOnNext(c -> {
                             if (firstChunkMs[0] < 0) {
@@ -1365,7 +1407,7 @@ public class LlmGateway {
                             if (c.getUsage() != null && c.getUsage().getTotalTokens() > 0) {
                                 // stream tokens count for tpm / usage-based routing and for the cost
                                 usage = c.getUsage();
-                                stats.addUsage(statKey, c.getUsage());
+                                stats.settleUsage(statKey, claim[0], c.getUsage());
                                 if (reservation[0] != null) {
                                     reservation[0].settle(c.getUsage().getTotalTokens());
                                 } else {
@@ -1386,6 +1428,12 @@ public class LlmGateway {
                                     reservation[0].keep(); // success without a usage chunk: the estimate stands
                                 }
                                 reservation[0].settle(0); // no-op once settled; refunds a failed or cancelled stream
+                            }
+                            if (claim[0] != null) {
+                                if (sig == reactor.core.publisher.SignalType.ON_COMPLETE) {
+                                    claim[0].settle(null); // no usage chunk: the estimates stand
+                                }
+                                claim[0].refund(); // no-op once settled; refunds a failed or cancelled stream
                             }
                             stats.end(statKey, firstChunkMs[0]);
                             if (sig == reactor.core.publisher.SignalType.ON_COMPLETE) {
@@ -1728,6 +1776,12 @@ public class LlmGateway {
 
     private OpResult<LlmEmbeddingResponse> embedUncached(LlmEmbeddingRequest request, Integer numRetries, Double timeout, Set<String> tags) {
         int inputs = request.getInputs() == null ? 0 : request.getInputs().size();
+        if (props.getRouting().isSplitOversizedBatches() && request.getModel() != null && inputs > 1) {
+            java.util.OptionalInt chunk = router.deployments().batchChunkOf(request.getModel());
+            if (chunk.isPresent() && inputs > chunk.getAsInt()) {
+                return embedInChunks(request, chunk.getAsInt(), numRetries, timeout, tags);
+            }
+        }
         return router.deployments().withBatchSize(inputs, () -> callOpMeta(LlmCapability.EMBEDDINGS, request.getProvider(),
                 request.getModel(), numRetries, timeout, tags, r -> {
             if (request.getModel() == null || request.getModel().isBlank()) {
@@ -1737,6 +1791,37 @@ public class LlmGateway {
             return r.adapter().embed(new LlmEmbeddingRequest(r.resolvedProvider(), r.resolvedModel(),
                     request.getInputs(), request.getTenantId()));
         }));
+    }
+
+    /** An oversized batch as consecutive chunks of {@code size}, each sent to a deployment that takes it; vectors kept in order. */
+    private OpResult<LlmEmbeddingResponse> embedInChunks(LlmEmbeddingRequest request, int size, Integer numRetries,
+            Double timeout, Set<String> tags) {
+        List<float[]> vectors = new java.util.ArrayList<>();
+        long prompt = 0;
+        long completion = 0;
+        int retries = 0;
+        int depth = 0;
+        long took = 0;
+        List<String> attempted = new java.util.ArrayList<>();
+        OpResult<LlmEmbeddingResponse> last = null;
+        List<String> all = request.getInputs();
+        for (int from = 0; from < all.size(); from += size) {
+            List<String> part = all.subList(from, Math.min(all.size(), from + size));
+            last = embedUncached(new LlmEmbeddingRequest(request.getProvider(), request.getModel(),
+                    new java.util.ArrayList<>(part), request.getTenantId()), numRetries, timeout, tags);
+            vectors.addAll(last.value().getEmbeddings());
+            if (last.value().getUsage() != null) {
+                prompt += last.value().getUsage().getPromptTokens();
+                completion += last.value().getUsage().getCompletionTokens();
+            }
+            retries += last.retries();
+            depth = Math.max(depth, last.fallbackDepth());
+            took += last.durationMs();
+            attempted.addAll(last.attempted());
+        }
+        LlmEmbeddingResponse merged = new LlmEmbeddingResponse(last.value().getProvider(), last.value().getModel(),
+                vectors, LlmUsage.of((int) prompt, (int) completion));
+        return new OpResult<>(merged, last.servedBy(), depth, retries, attempted, last.group(), took);
     }
 
     public LlmEmbeddingResponse embed(LlmEmbeddingRequest request) {

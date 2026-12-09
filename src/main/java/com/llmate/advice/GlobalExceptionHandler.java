@@ -60,7 +60,13 @@ public class GlobalExceptionHandler {
       default -> null;
     };
 
-    return buildResponse(code, ex.getMessage(), hint);
+    ResponseEntity<ErrorDto> res = buildResponse(code, ex.getMessage(), hint);
+    if (ex.retryAfter() != null) {
+      // seconds until the window resets (or the provider's Retry-After), at least one
+      long secs = Math.max(1, (ex.retryAfter().toMillis() + 999) / 1000);
+      return ResponseEntity.status(res.getStatusCode()).header("Retry-After", String.valueOf(secs)).body(res.getBody());
+    }
+    return res;
   }
 
   @ExceptionHandler(Exception.class)

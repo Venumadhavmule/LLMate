@@ -70,6 +70,16 @@ public class RoutingMetrics {
                     io.micrometer.core.instrument.Gauge.builder("llmate.router.deployment.remaining.tokens", deployments,
                             r -> r.remaining(d)[1]).tag("target", key).tag("group", g).register(registry);
                 }
+                // llmate.router.remaining{kind}: the input / output token and day windows, for the capped kinds only
+                String[] kinds = { "input-tokens", "output-tokens", "requests-day", "tokens-day" };
+                for (int i = 0; i < kinds.length; i++) {
+                    int idx = DeploymentRegistry.REMAINING_INPUT_TOKENS + i;
+                    if (deployments.remaining(d)[idx] >= 0) {
+                        io.micrometer.core.instrument.Gauge.builder("llmate.router.remaining", deployments,
+                                r -> r.remaining(d)[idx]).tag("target", key).tag("group", g).tag("kind", kinds[i])
+                                .register(registry);
+                    }
+                }
             }
         }
     }

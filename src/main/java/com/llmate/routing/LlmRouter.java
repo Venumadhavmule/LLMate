@@ -308,10 +308,37 @@ public class LlmRouter {
             chars += c.length();
             md.update((m.getRole() + "\u0000" + c + "\u0000").getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
-        if (chars < props.getRouting().getPromptCacheMinChars()) {
+        Integer minTokens = props.getRouting().getPromptCacheMinTokens();
+        if (minTokens != null) {
+            Integer family = promptCacheMinTokensOf(request.getModel());
+            int need = minTokens == 0 ? (family == null ? Integer.MAX_VALUE : family) : minTokens;
+            if (need == Integer.MAX_VALUE) {
+                return null; // no provider minimum known for this family
+            }
+            int tokens = ContextWindowCheck.estimateTokens(LlmChatRequest.builder().model(request.getModel())
+                    .messages(msgs.subList(0, msgs.size() - 1)).build(), request.getModel());
+            if (tokens < need) {
+                return null;
+            }
+        } else if (chars < props.getRouting().getPromptCacheMinChars()) {
             return null;
         }
         return DeploymentRegistry.PROMPT_KEY + java.util.HexFormat.of().formatHex(md.digest());
+    }
+
+    /** A provider's minimum cacheable prefix in tokens, by model family; null when unknown. */
+    static Integer promptCacheMinTokensOf(String model) {
+        if (model == null) {
+            return null;
+        }
+        String m = model.toLowerCase(java.util.Locale.ROOT);
+        if (m.startsWith("claude-haiku")) {
+            return 2048;
+        }
+        if (m.startsWith("claude")) {
+            return 1024;
+        }
+        return ContextWindowCheck.openAiFamily(m) ? 1024 : null;
     }
 
     private static java.security.MessageDigest newDigest() {

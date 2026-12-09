@@ -97,6 +97,19 @@ public class LlmController {
                 b.header("x-ratelimit-limit-tokens", String.valueOf(d.tpm()))
                         .header("x-ratelimit-remaining-tokens", String.valueOf(left[1]));
             }
+            // LiteLLM spellings of the input / output token and day windows (remaining only, no limit header)
+            if (left[2] >= 0) {
+                b.header("x-ratelimit-remaining-input-tokens", String.valueOf(left[2]));
+            }
+            if (left[3] >= 0) {
+                b.header("x-ratelimit-remaining-output-tokens", String.valueOf(left[3]));
+            }
+            if (left[4] >= 0) {
+                b.header("x-ratelimit-remaining-requests-day", String.valueOf(left[4]));
+            }
+            if (left[5] >= 0) {
+                b.header("x-ratelimit-remaining-tokens-day", String.valueOf(left[5]));
+            }
         });
         return b;
     }

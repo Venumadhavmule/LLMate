@@ -14,19 +14,28 @@ public final class CostCalculator {
     private CostCalculator() {
     }
 
-    /** Cost of the plain input, output, cache reads and cache writes of a call. */
-    public record Cost(double input, double output, double cacheRead, double cacheWrite) {
+    /** Cost of the plain input, output, cache reads and cache writes of a call, plus a fixed per-call margin. */
+    public record Cost(double input, double output, double cacheRead, double cacheWrite, double fixed) {
         public Cost(double input, double output) {
-            this(input, output, 0, 0);
+            this(input, output, 0, 0, 0);
         }
 
-        /** Every component times {@code factor}. */
+        public Cost(double input, double output, double cacheRead, double cacheWrite) {
+            this(input, output, cacheRead, cacheWrite, 0);
+        }
+
+        /** Every token component times {@code factor}; the fixed amount is not a percentage and stays as it is. */
         public Cost scaled(double factor) {
-            return new Cost(input * factor, output * factor, cacheRead * factor, cacheWrite * factor);
+            return new Cost(input * factor, output * factor, cacheRead * factor, cacheWrite * factor, fixed);
+        }
+
+        /** The same cost with a fixed amount added per call (LiteLLM {@code cost_margin_config.fixed_amount}). */
+        public Cost plus(double amount) {
+            return new Cost(input, output, cacheRead, cacheWrite, fixed + amount);
         }
 
         public double total() {
-            return input + output + cacheRead + cacheWrite;
+            return input + output + cacheRead + cacheWrite + fixed;
         }
     }
 

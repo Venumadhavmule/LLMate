@@ -75,6 +75,26 @@ public class DeploymentRegistry {
         }
     }
 
+    /**
+     * The largest batch a single call of {@code group} can take when every deployment of it declares a
+     * {@code max-batch-size} (the chunk size of a split batch); empty when one deployment has no limit.
+     */
+    public OptionalInt batchChunkOf(String group) {
+        List<Entry> all = byGroup.get(group == null ? "" : group.toLowerCase(Locale.ROOT));
+        if (all == null || all.isEmpty()) {
+            return OptionalInt.empty();
+        }
+        int best = 0;
+        for (Entry e : all) {
+            Integer max = maxBatchSize.get(e.deployment().id().toLowerCase(Locale.ROOT));
+            if (max == null) {
+                return OptionalInt.empty();
+            }
+            best = Math.max(best, max);
+        }
+        return OptionalInt.of(best);
+    }
+
     /** Keeps the deployments whose {@code max-batch-size} fits the batch on this thread; none fitting = no provider. */
     private List<Entry> fitBatch(String group, List<Entry> pool) {
         Integer n = batchSize.get();
@@ -90,6 +110,8 @@ public class DeploymentRegistry {
         }
         return fit;
     }
+    /** Deployment ids configured with {@code supports-assistant-prefill: true} (overrides the catalogue). */
+    private final Set<String> yesAssistantPrefill = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final Set<String> noHealthCheck = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private volatile Map<String, List<Entry>> byGroup = new LinkedHashMap<>();
     /** User-declared wildcard entries ({@code name: "openai/*"}), most specific first. */
@@ -483,6 +505,9 @@ public class DeploymentRegistry {
         }
         if (e.getItpm() > 0 || e.getOtpm() > 0 || e.getRpd() > 0 || e.getTpd() > 0) {
             extraLimits.put(id, new long[] {e.getItpm(), e.getOtpm(), e.getRpd(), e.getTpd()});
+            if (e.getRpd() > 0 || e.getTpd() > 0) {
+                stats.trackDaily(id + "/" + e.getModel().trim());
+            }
         }
         if (e.getMaxBudget() != null) {
             if (!(e.getMaxBudget() > 0) || e.getBudgetDuration() == null || e.getBudgetDuration().isZero()
@@ -531,6 +556,8 @@ public class DeploymentRegistry {
         }
         if (Boolean.FALSE.equals(e.getSupportsAssistantPrefill())) {
             noAssistantPrefill.add(id.toLowerCase(Locale.ROOT));
+        } else if (Boolean.TRUE.equals(e.getSupportsAssistantPrefill())) {
+            yesAssistantPrefill.add(id.toLowerCase(Locale.ROOT));
         }
         if (Boolean.FALSE.equals(e.getHealthCheck())) {
             noHealthCheck.add(id);
@@ -570,9 +597,25 @@ public class DeploymentRegistry {
         return deploymentId == null ? null : affinityHeaders.get(deploymentId.toLowerCase(Locale.ROOT));
     }
 
-    /** False when the deployment is configured with {@code supports-assistant-prefill: false}; other targets (and unset) may take a prefix. */
+    /**
+     * May the target take an assistant prefix (a partial answer continued as an assistant turn)? The deployment's
+     * {@code supports-assistant-prefill} wins when set; otherwise the catalogue's flag (LiteLLM
+     * {@code supports_assistant_prefill}); unset everywhere = allowed. Other targets (provider ids) are allowed.
+     */
     public boolean canTakeAssistantPrefill(String deploymentId) {
-        return deploymentId == null || !noAssistantPrefill.contains(deploymentId.toLowerCase(Locale.ROOT));
+        if (deploymentId == null) {
+            return true;
+        }
+        String k = deploymentId.toLowerCase(Locale.ROOT);
+        if (noAssistantPrefill.contains(k)) {
+            return false;
+        }
+        if (yesAssistantPrefill.contains(k)) {
+            return true;
+        }
+        return byId(deploymentId).map(ProviderResolution::describe).map(this::deploymentOf)
+                .flatMap(this::info).map(ModelCatalog.Info::assistantPrefill)
+                .map(Boolean.FALSE::equals).map(refused -> !refused).orElse(true);
     }
 
     /** True for a deployment configured with {@code health-check: false}. */
@@ -982,15 +1025,31 @@ public class DeploymentRegistry {
         return null;
     }
 
+    /** One of the configured extra limits of a deployment: 0 = itpm, 1 = otpm, 2 = rpd, 3 = tpd (0 when not set). */
+    public int extraLimit(Deployment d, int which) {
+        long[] x = extraLimits.get(d.id());
+        return x == null ? 0 : (int) Math.min(Integer.MAX_VALUE, x[which]);
+    }
+
+    /** Indexes of {@link #remaining}. */
+    public static final int REMAINING_REQUESTS = 0, REMAINING_TOKENS = 1, REMAINING_INPUT_TOKENS = 2,
+            REMAINING_OUTPUT_TOKENS = 3, REMAINING_REQUESTS_DAY = 4, REMAINING_TOKENS_DAY = 5;
+
     /**
-     * Remaining budget of a deployment in the current minute: {@code {requests, tokens}}, each -1 when that cap is not
-     * configured (rpm / tpm = 0), never below 0. Feeds the {@code x-ratelimit-remaining-*} headers.
+     * Remaining budget of a deployment: {@code {rpm, tpm, itpm, otpm, rpd, tpd}} (the indexes above), each -1 when that
+     * cap is not configured, never below 0. The minute windows are the current minute, the day windows the UTC day.
+     * Feeds the {@code x-ratelimit-remaining-*} headers and the gauges.
      */
     public long[] remaining(Deployment d) {
         String key = d.id() + "/" + d.model();
+        long[] x = extraLimits.getOrDefault(d.id(), new long[4]);
         return new long[] {
                 d.rpm() > 0 ? Math.max(0, d.rpm() - stats.requestsLastMinute(key)) : -1,
-                d.tpm() > 0 ? Math.max(0, d.tpm() - stats.tokensLastMinute(key)) : -1};
+                d.tpm() > 0 ? Math.max(0, d.tpm() - stats.tokensLastMinute(key)) : -1,
+                x[0] > 0 ? Math.max(0, x[0] - stats.inputTokensLastMinute(key)) : -1,
+                x[1] > 0 ? Math.max(0, x[1] - stats.outputTokensLastMinute(key)) : -1,
+                x[2] > 0 ? Math.max(0, x[2] - stats.requestsToday(key)) : -1,
+                x[3] > 0 ? Math.max(0, x[3] - stats.tokensToday(key)) : -1};
     }
 
     /** Spend of providers and deployments in their budget windows. */
@@ -1400,7 +1459,8 @@ public class DeploymentRegistry {
         return Optional.of(new ModelCatalog.Info(i.maxInputTokens(), i.inCost(), i.outCost(), i.mode(),
                 o[0] != null ? o[0] : i.vision(), o[1] != null ? o[1] : i.tools(), o[2] != null ? o[2] : i.json(),
                 i.cacheReadCost(), i.cacheWriteCost(), i.tierTokens(), i.inCostAbove(), i.outCostAbove(),
-                i.cacheReadCostAbove(), i.cacheWriteCostAbove(), i.imageCost(), i.charCost(), i.imageCostBySize(), o[4] != null ? o[4] : i.reasoning(), i.secondCost(), o[3] != null ? o[3] : i.audioInput()));
+                i.cacheReadCostAbove(), i.cacheWriteCostAbove(), i.imageCost(), i.charCost(), i.imageCostBySize(), o[4] != null ? o[4] : i.reasoning(), i.secondCost(), o[3] != null ? o[3] : i.audioInput(),
+                i.assistantPrefill()));
     }
 
     /** Context window configured on the deployment a resolution points to, or null. */

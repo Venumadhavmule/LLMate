@@ -68,6 +68,28 @@ class PromptCacheAffinityTest {
     }
 
     @Test
+    void tokenMinimumCountsTokensAndZeroMeansTheProviderFamilyMinimum() {
+        LlmateProperties props = new LlmateProperties();
+        props.getRouting().setPromptCacheAffinity(true);
+        props.getRouting().setPromptCacheMinTokens(0); // per provider family
+        props.setModelList(new ArrayList<>(List.of(entry("m-a"), entry("m-b"))));
+        DeploymentRegistry dr = new DeploymentRegistry(props, new ProviderRegistry(List.of()),
+                List.of(new DeploymentGroupTest.FakeFactory()), () -> 0.1);
+        LlmRouter r = new LlmRouter(new ProviderRegistry(List.of()), props, dr);
+        // a 400-character prefix is about 100 tokens: far below the Anthropic 1 024 minimum
+        assertThat(r.affinityKey(req("x".repeat(400), "q"))).isNull();
+        // about 1 500 tokens (more than 1 024, less than Haiku's 2 048 is not tested here): pinned
+        String big = "lorem ipsum dolor sit amet ".repeat(300);
+        assertThat(r.affinityKey(req(big, "q"))).isNotNull();
+        // an explicit token minimum applies to every model
+        props.getRouting().setPromptCacheMinTokens(50);
+        assertThat(r.affinityKey(req("x".repeat(400), "q"))).isNotNull();
+        assertThat(LlmRouter.promptCacheMinTokensOf("claude-haiku-5-5")).isEqualTo(2048);
+        assertThat(LlmRouter.promptCacheMinTokensOf("gpt-4o")).isEqualTo(1024);
+        assertThat(LlmRouter.promptCacheMinTokensOf("mistral-large")).isNull();
+    }
+
+    @Test
     void shortPrefixAndDisabledFlagDoNothing() {
         LlmRouter r = router(true, 0.1);
         assertThat(r.affinityKey(req("short", "q"))).isNull();

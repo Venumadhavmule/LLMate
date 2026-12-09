@@ -27,6 +27,16 @@ public final class DeploymentStats {
 
     /** Per-minute counters shared with the other instances (LiteLLM {@code global_router:...:rpm|tpm:HH-MM}); null = local only. */
     private volatile com.llmate.store.TieredCache shared;
+    /** The store itself, for the fleet-wide hard check of {@link #tryBegin}; null = local only. */
+    private volatile com.llmate.store.SharedStore hardStore;
+    /** The store holding the fleet's in-flight counters (least-busy); null = local only. */
+    private volatile com.llmate.store.SharedStore inFlightStore;
+    private static final java.time.Duration IN_FLIGHT_TTL = java.time.Duration.ofHours(1);
+
+    /** LiteLLM {@code {group}_request_count:{id}}: the in-flight counter of a deployment key on the store. */
+    static String inFlightKey(String key) {
+        return "deployment_request_count:" + key;
+    }
 
     /**
      * Counts requests and tokens fleet-wide: every {@code begin} / token count also goes to a UTC-minute counter in the
@@ -37,6 +47,8 @@ public final class DeploymentStats {
     public void useSharedStore(com.llmate.store.SharedStore store, java.time.Duration syncInterval,
                                java.time.Duration readThrottle) {
         com.llmate.store.TieredCache old = shared;
+        hardStore = store;
+        inFlightStore = store;
         if (store == null) {
             shared = null;
         } else {
@@ -66,10 +78,45 @@ public final class DeploymentStats {
         return String.format("global_router:%s:%s:%s:%02d-%02d", id, model, kind, t.getHour(), t.getMinute());
     }
 
+    /**
+     * Daily counters (rpd, tpd) are keyed by the UTC date of the window (LiteLLM {@code YYYY-MM-DD}) and live until the
+     * window resets; minute counters (rpm, tpm, itpm, otpm) by {@code HH-MM} for {@link #MINUTE_TTL}.
+     */
+    static boolean isDailyKind(String kind) {
+        return "rpd".equals(kind) || "tpd".equals(kind);
+    }
+
+    /** {@code global_router:{id}:{model}:{kind}:{YYYY-MM-DD}} for the daily window of {@code key} (rpd / tpd). */
+    String dailyUsageKey(String key, String kind) {
+        int slash = key.indexOf('/');
+        String id = slash < 0 ? key : key.substring(0, slash);
+        String model = slash < 0 ? "None" : key.substring(slash + 1);
+        long start = Math.floorDiv(clock.getAsLong() - dailyResetOffsetMs, 86_400_000L) * 86_400_000L + dailyResetOffsetMs;
+        return String.format("global_router:%s:%s:%s:%s", id, model, kind,
+                java.time.Instant.ofEpochMilli(start).atZone(java.time.ZoneOffset.UTC).toLocalDate());
+    }
+
+    /** Time left until the daily window resets (the TTL of the daily counters). */
+    java.time.Duration untilDailyReset() {
+        long left = 86_400_000L - Math.floorMod(clock.getAsLong() - dailyResetOffsetMs, 86_400_000L);
+        return java.time.Duration.ofMillis(left);
+    }
+
+    private String sharedKey(String key, String kind) {
+        return isDailyKind(kind) ? dailyUsageKey(key, kind) : usageKey(key, kind);
+    }
+
+    /** Keys whose daily counters are shared: only deployments with an rpd / tpd cap (no store traffic otherwise). */
+    private final java.util.Set<String> dailyTracked = ConcurrentHashMap.newKeySet();
+
+    public void trackDaily(String key) {
+        dailyTracked.add(key);
+    }
+
     private void share(String key, String kind, double n) {
         com.llmate.store.TieredCache sh = shared;
-        if (sh != null && n != 0) {
-            sh.queueIncrement(usageKey(key, kind), n, MINUTE_TTL);
+        if (sh != null && n != 0 && (!isDailyKind(kind) || dailyTracked.contains(key))) {
+            sh.queueIncrement(sharedKey(key, kind), n, isDailyKind(kind) ? untilDailyReset() : MINUTE_TTL);
         }
     }
 
@@ -78,7 +125,7 @@ public final class DeploymentStats {
         if (sh == null) {
             return 0;
         }
-        String k = usageKey(key, kind);
+        String k = sharedKey(key, kind);
         String v = sh.getMany(java.util.List.of(k)).get(k);
         try {
             return v == null ? 0 : (long) Double.parseDouble(v);
@@ -103,10 +150,31 @@ public final class DeploymentStats {
     }
 
     public void begin(String key) {
+        begin(key, true);
+    }
+
+    /** {@code shareRpm} false when the store already counted this request (the hard check of {@link #tryBegin}). */
+    private void begin(String key, boolean shareRpm) {
         record(requests, key, 1);
         addDailyRequest(key);
-        share(key, "rpm", 1);
+        share(key, "rpd", 1);
+        if (shareRpm) {
+            share(key, "rpm", 1);
+        }
         inFlight.computeIfAbsent(key, k -> new AtomicInteger()).incrementAndGet();
+        storeInFlight(key, 1);
+    }
+
+    /** Moves the fleet's in-flight counter by {@code delta}; a store failure leaves the local count as the answer. */
+    private void storeInFlight(String key, int delta) {
+        com.llmate.store.SharedStore st = inFlightStore;
+        if (st != null) {
+            try {
+                st.incrementWithFloor(inFlightKey(key), delta, IN_FLIGHT_TTL);
+            } catch (RuntimeException store) {
+                // store unavailable: the local count stands
+            }
+        }
     }
 
     /** Ends one request; {@code latencyMillis < 0} records no sample (failed calls do not skew the average). */
@@ -115,6 +183,7 @@ public final class DeploymentStats {
         if (n != null) {
             n.updateAndGet(v -> Math.max(0, v - 1));
         }
+        storeInFlight(key, -1);
         if (latencyMillis >= 0) {
             long now = clock.getAsLong();
             int max = maxSamples;
@@ -144,16 +213,19 @@ public final class DeploymentStats {
     }
 
     /**
-     * A claim of {@code n} estimated tokens on the minute's budget, taken before a call so concurrent calls see it
-     * (LiteLLM {@code enforce_model_rate_limits}). {@link #settle} replaces it with the real usage; settling with 0 refunds it.
+     * A claim of {@code n} estimated tokens on a minute window ({@code kind} tpm / itpm / otpm), taken before a call so
+     * concurrent calls see it (LiteLLM {@code enforce_model_rate_limits}). {@link #settle} replaces it with the real
+     * usage; settling with 0 refunds it.
      */
     public final class Reservation {
+        private final String kind;
         private final ArrayDeque<long[]> queue;
         private final long[] entry;
         private final String key;
         private boolean settled;
 
-        private Reservation(String key, ArrayDeque<long[]> queue, long[] entry) {
+        private Reservation(String kind, String key, ArrayDeque<long[]> queue, long[] entry) {
+            this.kind = kind;
             this.key = key;
             this.queue = queue;
             this.entry = entry;
@@ -173,21 +245,154 @@ public final class DeploymentStats {
                     settled = true;
                     long before = entry[1];
                     entry[1] = Math.max(0, actualTokens);
-                    share(key, "tpm", entry[1] - before);
+                    share(key, kind, entry[1] - before);
                 }
             }
         }
     }
 
+    /** Outcome of {@link #tryBegin}: accepted, with the token claims of the windows that have a cap (else null). */
+    public record Admission(boolean accepted, Reservation reservation, TokenClaim claim) { }
+
+    /**
+     * The input and output token claims of one attempt. Settled with the call's usage instead of recording it, so the
+     * minute windows count each token once; refunded (0) when the call fails.
+     */
+    public final class TokenClaim {
+        private final Reservation input;
+        private final Reservation output;
+
+        private TokenClaim(Reservation input, Reservation output) {
+            this.input = input;
+            this.output = output;
+        }
+
+        /** Settles with the real usage (input net of cached tokens, output = completion tokens); null = keep the estimates. */
+        public void settle(com.llmate.model.LlmUsage u) {
+            if (u == null) {
+                keepEstimates();
+                return;
+            }
+            if (input != null) {
+                input.settle(Math.max(0, u.getPromptTokens() - u.getCachedTokens()));
+            }
+            if (output != null) {
+                output.settle(u.getCompletionTokens());
+            }
+        }
+
+        public void refund() {
+            if (input != null) {
+                input.settle(0);
+            }
+            if (output != null) {
+                output.settle(0);
+            }
+        }
+
+        private void keepEstimates() {
+            if (input != null) {
+                input.keep();
+            }
+            if (output != null) {
+                output.keep();
+            }
+        }
+    }
+
+    /** Time left in the current UTC minute: when the per-minute windows (keys {@code HH-MM}) reset. */
+    public java.time.Duration untilMinuteReset() {
+        return java.time.Duration.ofMillis(WINDOW_MS - Math.floorMod(clock.getAsLong(), WINDOW_MS));
+    }
+
+    private final Map<String, Object> admitLocks = new ConcurrentHashMap<>();
+
+    /** Caps of one attempt: a value of 0 is not checked. */
+    public record Caps(int rpm, int tpm, int itpm, int otpm) {
+        public static final Caps NONE = new Caps(0, 0, 0, 0);
+    }
+
+    /** As {@link #tryBegin(String, Caps, long, long, long)} with the windows of {@code rpmLimit} / {@code tpmLimit} only. */
+    public Admission tryBegin(String key, long estimatedTokens, int rpmLimit, int tpmLimit) {
+        return tryBegin(key, new Caps(rpmLimit, tpmLimit, 0, 0), estimatedTokens, 0, 0);
+    }
+
+    /**
+     * Atomically checks the request window (counting this request), the token window (counting {@code total}), and the
+     * input / output windows (counting {@code input} / {@code output}) of {@code key}; when all have room, records the
+     * request (as {@link #begin}) and the claims. A refusal records nothing. A limit of 0 is not checked.
+     * LiteLLM {@code enforce_model_rate_limits}: the check and the reservation cannot interleave with another call.
+     * With a shared store the windows are also checked fleet-wide by its conditional increment ({@code incrementIfBelow});
+     * a store failure leaves the local decision in force.
+     */
+    public Admission tryBegin(String key, Caps caps, long total, long input, long output) {
+        Object lock = admitLocks.computeIfAbsent(key, k -> new Object());
+        synchronized (lock) {
+            long tot = Math.max(0, total);
+            long in = Math.max(0, input);
+            long out = Math.max(0, output);
+            if ((caps.rpm() > 0 && sum(requests, key) + 1 > caps.rpm())
+                    || (caps.tpm() > 0 && sum(tokens, key) + tot > caps.tpm())
+                    || (caps.itpm() > 0 && sum(inTokens, key) + in > caps.itpm())
+                    || (caps.otpm() > 0 && sum(outTokens, key) + out > caps.otpm())) {
+                return new Admission(false, null, null);
+            }
+            // fleet-wide: each counter taken with its conditional increment; a refusal undoes the ones already taken
+            java.util.List<String[]> taken = new java.util.ArrayList<>();
+            boolean[] inStore = new boolean[4];
+            String[] kinds = { "rpm", "tpm", "itpm", "otpm" };
+            long[] amounts = { 1, tot, in, out };
+            long[] limits = { caps.rpm(), caps.tpm(), caps.itpm(), caps.otpm() };
+            com.llmate.store.SharedStore hard = hardStore;
+            for (int i = 0; hard != null && i < kinds.length; i++) {
+                if (limits[i] <= 0 || (amounts[i] <= 0 && i > 0)) {
+                    continue;
+                }
+                String k = usageKey(key, kinds[i]);
+                try {
+                    if (!hard.incrementIfBelow(k, amounts[i], limits[i], MINUTE_TTL).accepted()) {
+                        for (int j = 0; j < i; j++) {
+                            if (inStore[j]) {
+                                hard.increment(usageKey(key, kinds[j]), -amounts[j], MINUTE_TTL);
+                            }
+                        }
+                        return new Admission(false, null, null);
+                    }
+                    inStore[i] = true;
+                } catch (RuntimeException store) {
+                    // store unavailable: the local decision stands for this window
+                }
+            }
+            begin(key, !inStore[0]);
+            Reservation tpm = caps.tpm() > 0 ? reserve("tpm", tokens, key, tot, !inStore[1]) : null;
+            TokenClaim claim = caps.itpm() > 0 || caps.otpm() > 0
+                    ? new TokenClaim(caps.itpm() > 0 ? reserve("itpm", inTokens, key, in, !inStore[2]) : null,
+                            caps.otpm() > 0 ? reserve("otpm", outTokens, key, out, !inStore[3]) : null)
+                    : null;
+            return new Admission(true, tpm, claim);
+        }
+    }
+
     /** Reserves {@code estimatedTokens} (> 0) on {@code key}'s minute budget. */
     public Reservation reserveTokens(String key, long estimatedTokens) {
-        ArrayDeque<long[]> q = tokens.computeIfAbsent(key, k -> new ArrayDeque<>());
-        long[] e = { clock.getAsLong(), Math.max(0, estimatedTokens) };
+        return reserveTokens(key, estimatedTokens, true);
+    }
+
+    /** {@code shareTpm} false when the store already counted the claim (see {@link #tryBegin}). */
+    private Reservation reserveTokens(String key, long estimatedTokens, boolean shareTpm) {
+        return reserve("tpm", tokens, key, estimatedTokens, shareTpm);
+    }
+
+    private Reservation reserve(String kind, Map<String, ArrayDeque<long[]>> m, String key, long n, boolean share) {
+        ArrayDeque<long[]> q = m.computeIfAbsent(key, k -> new ArrayDeque<>());
+        long[] e = { clock.getAsLong(), Math.max(0, n) };
         synchronized (q) {
             q.addLast(e);
         }
-        share(key, "tpm", e[1]);
-        return new Reservation(key, q, e);
+        if (share) {
+            share(key, kind, e[1]);
+        }
+        return new Reservation(kind, key, q, e);
     }
 
     private final Map<String, ArrayDeque<long[]>> inTokens = new ConcurrentHashMap<>();
@@ -224,35 +429,64 @@ public final class DeploymentStats {
         long in = Math.max(0, u.getPromptTokens() - u.getCachedTokens());
         if (in > 0) {
             record(inTokens, key, in);
+            share(key, "itpm", in);
         }
         if (u.getCompletionTokens() > 0) {
             record(outTokens, key, u.getCompletionTokens());
+            share(key, "otpm", u.getCompletionTokens());
         }
+        addDaily(key, u);
+    }
+
+    /**
+     * Settles a call that was admitted with {@code claim}: its claims take the real usage (no second record), the daily
+     * window counts it. Without a claim, as {@link #addUsage}.
+     */
+    public void settleUsage(String key, TokenClaim claim, com.llmate.model.LlmUsage u) {
+        if (claim == null) {
+            addUsage(key, u);
+            return;
+        }
+        if (u != null) {
+            addDaily(key, u);
+        }
+        claim.settle(u);
+    }
+
+    private void addDaily(String key, com.llmate.model.LlmUsage u) {
         if (u.getTotalTokens() > 0) {
             synchronized (daily) {
                 today(key)[2] += u.getTotalTokens();
             }
+            share(key, "tpd", u.getTotalTokens());
         }
     }
 
     public long inputTokensLastMinute(String key) {
-        return sum(inTokens, key);
+        return Math.max(sum(inTokens, key), fleet(key, "itpm"));
     }
 
+    /** Output tokens of the minute, the larger of this instance and the fleet (LiteLLM otpm). */
     public long outputTokensLastMinute(String key) {
-        return sum(outTokens, key);
+        return Math.max(sum(outTokens, key), fleet(key, "otpm"));
     }
 
+    /** Requests of the UTC day window, the larger of this instance and the fleet (LiteLLM rpd). */
     public long requestsToday(String key) {
+        long local;
         synchronized (daily) {
-            return today(key)[1];
+            local = today(key)[1];
         }
+        return Math.max(local, fleet(key, "rpd"));
     }
 
+    /** Tokens of the UTC day window, the larger of this instance and the fleet (LiteLLM tpd). */
     public long tokensToday(String key) {
+        long local;
         synchronized (daily) {
-            return today(key)[2];
+            local = today(key)[2];
         }
+        return Math.max(local, fleet(key, "tpd"));
     }
 
     public int requestsLastMinute(String key) {
@@ -288,9 +522,19 @@ public final class DeploymentStats {
         }
     }
 
+    /** In-flight requests of a key: this instance's count, or the fleet's when the store holds more (least-busy). */
     public int inFlight(String key) {
         AtomicInteger n = inFlight.get(key);
-        return n == null ? 0 : n.get();
+        int local = n == null ? 0 : n.get();
+        com.llmate.store.SharedStore st = inFlightStore;
+        if (st == null) {
+            return local;
+        }
+        try {
+            return (int) Math.max(local, st.get(inFlightKey(key)).map(v -> (long) Double.parseDouble(v)).orElse(0L));
+        } catch (RuntimeException ex) {
+            return local;
+        }
     }
 
     /**

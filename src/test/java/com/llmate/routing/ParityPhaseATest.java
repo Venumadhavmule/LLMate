@@ -292,6 +292,25 @@ class ParityPhaseATest {
     }
 
     @Test
+    void fixedAmountMarginIsAddedPerPricedCallAfterThePercentages() {
+        LlmateProperties.ModelEntry e = entry("g", "m");
+        e.setInputCostPerMillion(1_000_000.0);
+        e.setOutputCostPerMillion(3_000_000.0);
+        Setup s = new Setup(p -> {
+            var own = new LlmateProperties.RoutingConfig.CostAdjustment();
+            own.setMargin(1.0);
+            own.setFixedAmount(0.25);
+            p.getRouting().getCostAdjustments().put("g-1", own);
+        }, e);
+        // 2 input + 1 output tokens at 1 and 3 per token: 2 + 3 = 5 plain, times 2 = 10, plus 0.25 per call
+        var c = s.gateway.costOfServed("g-1/m", com.llmate.model.LlmUsage.of(2, 1));
+        assertThat(c.total()).isEqualTo(10.25);
+        assertThat(c.fixed()).isEqualTo(0.25);
+        // an unpriced target gets no fixed amount either
+        assertThat(s.gateway.costOfServed("other/m", com.llmate.model.LlmUsage.of(2, 1))).isNull();
+    }
+
+    @Test
     void costAdjustmentsApplyDiscountThenMargin() {
         LlmateProperties.ModelEntry e = entry("g", "m");
         e.setInputCostPerMillion(1_000_000.0);

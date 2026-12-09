@@ -151,7 +151,8 @@ class SharedStateTest {
             r.gateway.cooldowns().onFailure("openai/m", err(429, LlmFailureKind.RATE_LIMIT));
             r.gateway.router().deployments().stats().begin("openai/m");
             r.gateway.router().deployments().stats().flushShared();
-            assertThat(st.scan("")).as(type).hasSize("redis".equals(type) ? 3 : 0);
+            // redis: cooldown, allowed-fails, the rpm window and the in-flight counter (least-busy); memory: none
+            assertThat(st.scan("")).as(type).hasSize("redis".equals(type) ? 4 : 0);
         }
     }
 }

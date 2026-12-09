@@ -35,9 +35,10 @@ class PreCallAndHintsTest {
     }
 
     @Test
-    void promptWithinToleranceIsStillSent() {
+    void promptWithinTheWindowIsStillSent() {
+        // 700 chars are about 140 exact BPE tokens (o200k): inside a 200 window, so sent
         FakeAdapter a = new FakeAdapter("openai").thenOk("ok");
-        Rig rig = new Rig().configure(p -> p.getRouting().getMaxInputTokens().put("gpt-4o", 100)).build(a);
+        Rig rig = new Rig().configure(p -> p.getRouting().getMaxInputTokens().put("gpt-4o", 200)).build(a);
         rig.gateway.chat(big("openai", "gpt-4o", 700));
         assertThat(a.calls).hasSize(1);
     }

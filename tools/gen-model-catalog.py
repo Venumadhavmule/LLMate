@@ -64,6 +64,8 @@ for key, v in src.items():
     # tri-state flags: written only when LiteLLM states them (absent = unknown = allowed)
     if isinstance(v.get("supports_audio_input"), bool):
         e["audioInput"] = v["supports_audio_input"]
+    if isinstance(v.get("supports_assistant_prefill"), bool):
+        e["assistantPrefill"] = v["supports_assistant_prefill"]
     if isinstance(v.get("supports_reasoning"), bool):
         e["reasoning"] = v["supports_reasoning"]
     out[prov + "/" + model] = e

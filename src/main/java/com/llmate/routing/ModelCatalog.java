@@ -33,7 +33,18 @@ public final class ModelCatalog {
                        Integer tierTokens, Double inCostAbove, Double outCostAbove,
                        Double cacheReadCostAbove, Double cacheWriteCostAbove,
                        Double imageCost, Double charCost, java.util.Map<String, Double> imageCostBySize,
-                       Boolean reasoning, Double secondCost, Boolean audioInput) {
+                       Boolean reasoning, Double secondCost, Boolean audioInput, Boolean assistantPrefill) {
+
+        /** Without the assistant-prefill flag (unknown: allowed). */
+        public Info(Integer maxInputTokens, Double inCost, Double outCost, String mode,
+                    boolean vision, boolean tools, boolean json, Double cacheReadCost, Double cacheWriteCost,
+                    Integer tierTokens, Double inCostAbove, Double outCostAbove,
+                    Double cacheReadCostAbove, Double cacheWriteCostAbove, Double imageCost, Double charCost,
+                    java.util.Map<String, Double> imageCostBySize, Boolean reasoning, Double secondCost, Boolean audioInput) {
+            this(maxInputTokens, inCost, outCost, mode, vision, tools, json, cacheReadCost, cacheWriteCost, tierTokens,
+                    inCostAbove, outCostAbove, cacheReadCostAbove, cacheWriteCostAbove, imageCost, charCost,
+                    imageCostBySize, reasoning, secondCost, audioInput, null);
+        }
 
         /** Without the audio-input flag (unknown: allowed). */
         public Info(Integer maxInputTokens, Double inCost, Double outCost, String mode,
@@ -43,7 +54,7 @@ public final class ModelCatalog {
                     java.util.Map<String, Double> imageCostBySize, Boolean reasoning, Double secondCost) {
             this(maxInputTokens, inCost, outCost, mode, vision, tools, json, cacheReadCost, cacheWriteCost, tierTokens,
                     inCostAbove, outCostAbove, cacheReadCostAbove, cacheWriteCostAbove, imageCost, charCost,
-                    imageCostBySize, reasoning, secondCost, null);
+                    imageCostBySize, reasoning, secondCost, null, null);
         }
 
         /** Without the per-second price. */
@@ -205,7 +216,9 @@ public final class ModelCatalog {
                     n.hasNonNull("secondCost") ? Double.valueOf(n.get("secondCost").asDouble())
                             : n.path("input_cost_per_second").isNumber() ? Double.valueOf(n.get("input_cost_per_second").asDouble()) : null,
                     n.hasNonNull("audioInput") ? Boolean.valueOf(n.get("audioInput").asBoolean())
-                            : n.hasNonNull("supports_audio_input") ? Boolean.valueOf(n.get("supports_audio_input").asBoolean()) : null));
+                            : n.hasNonNull("supports_audio_input") ? Boolean.valueOf(n.get("supports_audio_input").asBoolean()) : null,
+                    n.hasNonNull("assistantPrefill") ? Boolean.valueOf(n.get("assistantPrefill").asBoolean())
+                            : n.hasNonNull("supports_assistant_prefill") ? Boolean.valueOf(n.get("supports_assistant_prefill").asBoolean()) : null));
         }
         return out;
     }

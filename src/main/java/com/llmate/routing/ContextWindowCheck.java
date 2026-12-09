@@ -137,7 +137,9 @@ public final class ContextWindowCheck {
             return;
         }
         int estimate = estimateTokens(routed, model);
-        if (estimate > window * tolerance) {
+        // an exact count (jtokkit, OpenAI family) needs no wide margin: the tolerance is at most 1.1 for it
+        double tol = openAiFamily(model) ? Math.min(tolerance, 1.1) : tolerance;
+        if (estimate > window * tol) {
             throw new LlmProviderException(provider, "HTTP 400: prompt of about " + estimate
                     + " tokens exceeds the context window of " + provider + "/" + model + " (" + window + ")",
                     400, LlmFailureKind.CONTEXT_WINDOW_EXCEEDED, null, null);

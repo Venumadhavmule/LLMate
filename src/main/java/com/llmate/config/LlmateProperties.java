@@ -520,10 +520,14 @@ public class LlmateProperties {
         public static class CostAdjustment {
             private double discount;
             private double margin;
+            /** Added to every priced call, after discount and margin (LiteLLM {@code cost_margin_config.fixed_amount}). */
+            private double fixedAmount;
             public double getDiscount() { return discount; }
             public void setDiscount(double v) { this.discount = v; }
             public double getMargin() { return margin; }
             public void setMargin(double v) { this.margin = v; }
+            public double getFixedAmount() { return fixedAmount; }
+            public void setFixedAmount(double v) { this.fixedAmount = v; }
         }
         public Map<String, Budget> getBudgets() { return budgets; }
         public void setBudgets(Map<String, Budget> v) { this.budgets = v == null ? new HashMap<>() : v; }
@@ -559,6 +563,10 @@ public class LlmateProperties {
         private boolean midStreamFallback = false;
         /** Add the {@code routing} object (served-by, attempts, retries, depth, duration, cost) to every {@code /chat} response, not only when {@code providerOptions.include_routing=true}. */
         private boolean exposeDecision = false;
+        /** Split an embedding batch larger than every deployment's {@code max-batch-size} of the group into chunks, merged in order (LiteLLM batch splitting). Off = refuse. */
+        private boolean splitOversizedBatches = false;
+        public boolean isSplitOversizedBatches() { return splitOversizedBatches; }
+        public void setSplitOversizedBatches(boolean v) { this.splitOversizedBatches = v; }
         public boolean isExposeDecision() { return exposeDecision; }
         public void setExposeDecision(boolean v) { this.exposeDecision = v; }
         /**
@@ -714,6 +722,13 @@ public class LlmateProperties {
          */
         private boolean promptCacheAffinity = false;
         private int promptCacheMinChars = 4096;
+        /**
+         * Minimum prefix in tokens (exact count for OpenAI-family models, estimate otherwise). Unset: the character minimum
+         * above applies. {@code 0}: the provider's own minimum by model family (Anthropic 1 024, Claude Haiku 2 048, OpenAI 1 024).
+         */
+        private Integer promptCacheMinTokens;
+        public Integer getPromptCacheMinTokens() { return promptCacheMinTokens; }
+        public void setPromptCacheMinTokens(Integer v) { this.promptCacheMinTokens = v; }
         private java.time.Duration promptCacheTtl = java.time.Duration.ofMinutes(5);
         public boolean isPromptCacheAffinity() { return promptCacheAffinity; }
         public void setPromptCacheAffinity(boolean v) { this.promptCacheAffinity = v; }
