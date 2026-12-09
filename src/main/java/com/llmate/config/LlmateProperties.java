@@ -592,6 +592,22 @@ public class LlmateProperties {
          * {@code model_prices_and_context_window.json}. Explicit {@code max-input-tokens} entries still win.
          */
         private boolean modelCatalogEnabled = true;
+        /**
+         * Exact token counts for models without a built-in tokenizer: model family prefix (e.g. {@code llama-3},
+         * {@code mistral}) to a Hugging Face {@code tokenizer.json} (a path or an http(s) URL). The longest prefix that
+         * matches the model name wins. Empty by default: nothing is loaded and the estimate is used. LiteLLM counts
+         * with the same Hugging Face tokenizers ({@code token-counter-*} crates).
+         */
+        private Map<String, String> tokenizers = new HashMap<>();
+        /**
+         * Class name of the {@code com.llmate.routing.tokenizer.TokenizerProvider} to use instead of the default one
+         * (found with {@link java.util.ServiceLoader}; Hugging Face through DJL). Needs a public no-argument constructor.
+         */
+        private String tokenizerProvider;
+        public Map<String, String> getTokenizers() { return tokenizers; }
+        public void setTokenizers(Map<String, String> v) { this.tokenizers = v; }
+        public String getTokenizerProvider() { return tokenizerProvider; }
+        public void setTokenizerProvider(String v) { this.tokenizerProvider = v; }
         private String modelCatalogFile;
         public boolean isModelCatalogEnabled() { return modelCatalogEnabled; }
         public void setModelCatalogEnabled(boolean v) { this.modelCatalogEnabled = v; }

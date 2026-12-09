@@ -190,6 +190,15 @@ llmate.routing.default-model=gemini-2.5-flash-lite
 llmate.routing.aliases.fast=openai/gpt-4o-mini
 llmate.routing.aliases.smart=anthropic/claude-3-5-sonnet-20241022
 llmate.routing.aliases.powerful=openai/gpt-4o
+
+# Exact prompt token counts for models without a built-in tokenizer (context-window check, budgets, token limits).
+# Model family prefix -> Hugging Face tokenizer.json (a path or an http(s) URL); the longest matching prefix wins.
+# Off by default (the estimate is used). The native library is fetched by DJL on first use.
+#llmate.routing.tokenizers.llama-3=/models/llama-3/tokenizer.json
+#llmate.routing.tokenizers.mistral=https://huggingface.co/mistralai/Mistral-7B-v0.1/resolve/main/tokenizer.json
+# Use another com.llmate.routing.tokenizer.TokenizerProvider than the default (Hugging Face through DJL, found by
+# ServiceLoader): a public class with a no-argument constructor.
+#llmate.routing.tokenizer-provider=com.example.MyTokenizerProvider
 llmate.routing.aliases.cheap=googlegenai/gemini-2.5-flash-lite
 llmate.routing.aliases.local=ollama/llama3.2
 llmate.routing.aliases.haiku=anthropic/claude-3-5-haiku-20241022

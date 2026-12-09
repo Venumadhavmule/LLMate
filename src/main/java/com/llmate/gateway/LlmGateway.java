@@ -264,6 +264,8 @@ public class LlmGateway {
                     props.getRouting().getModelCatalogRefreshInterval());
             catalogRefresher.start();
         }
+        com.llmate.routing.tokenizer.Tokenizers.configure(props.getRouting().getTokenizers(),
+                props.getRouting().getTokenizerProvider());
         this.contextWindow = new ContextWindowCheck(props.getRouting().getMaxInputTokens(),
                 props.getRouting().getContextWindowTolerance(), router.deployments().catalog());
         this.targets = new TargetPreparation(router, props, this.contextWindow, this.cooldowns, this.costs);

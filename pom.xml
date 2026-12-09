@@ -46,6 +46,13 @@
     </dependencyManagement>
 
     <dependencies>
+        <!-- Hugging Face tokenizers (native library fetched by DJL on first use). Reached only through
+             com.llmate.routing.tokenizer.TokenizerProvider; unused unless llmate.routing.tokenizers is set. -->
+        <dependency>
+            <groupId>ai.djl.huggingface</groupId>
+            <artifactId>tokenizers</artifactId>
+            <version>0.31.1</version>
+        </dependency>
     
         <dependency>
 	        <groupId>org.springframework.boot</groupId>

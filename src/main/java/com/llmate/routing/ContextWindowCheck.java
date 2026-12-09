@@ -55,6 +55,10 @@ public final class ContextWindowCheck {
      * heuristic. Both add tool definitions (as JSON) and a fixed cost per image part.
      */
     public static int estimateTokens(LlmChatRequest r, String model) {
+        var custom = com.llmate.routing.tokenizer.Tokenizers.forModel(model);
+        if (custom != null) {
+            return counted(r, custom);
+        }
         if (!openAiFamily(model)) {
             return heuristic(r);
         }
@@ -70,11 +74,26 @@ public final class ContextWindowCheck {
             }
         }
         n += messages > 0 ? messages * 4 + 3 : 0;
-        n += extras(r, true, enc);
+        n += extras(r, true, enc::countTokensOrdinary);
         return (int) Math.min(Integer.MAX_VALUE, n);
     }
 
-    private static long extras(LlmChatRequest r, boolean exact, com.knuddels.jtokkit.api.Encoding enc) {
+    /** Exact count with a configured {@link com.llmate.routing.tokenizer.TextTokenizer} (Hugging Face by default). */
+    private static int counted(LlmChatRequest r, com.llmate.routing.tokenizer.TextTokenizer tok) {
+        long n = 0;
+        long messages = 0;
+        for (LlmMessage m : r.getMessages()) {
+            messages++;
+            if (m.getContent() != null) {
+                n += tok.count(m.getContent());
+            }
+        }
+        n += messages > 0 ? messages * 4 + 3 : 0;
+        n += extras(r, true, tok::count);
+        return (int) Math.min(Integer.MAX_VALUE, n);
+    }
+
+    private static long extras(LlmChatRequest r, boolean exact, java.util.function.ToIntFunction<String> count) {
         long n = 0;
         for (LlmMessage m : r.getMessages()) {
             if (m.hasImages()) {
@@ -83,7 +102,7 @@ public final class ContextWindowCheck {
         }
         if (r.getTools() != null && !r.getTools().isEmpty()) {
             String json = String.valueOf(r.getTools());
-            n += exact ? enc.countTokensOrdinary(json) : json.length() / 4;
+            n += exact ? count.applyAsInt(json) : json.length() / 4;
         }
         return n;
     }
@@ -138,7 +157,8 @@ public final class ContextWindowCheck {
         }
         int estimate = estimateTokens(routed, model);
         // an exact count (jtokkit, OpenAI family) needs no wide margin: the tolerance is at most 1.1 for it
-        double tol = openAiFamily(model) ? Math.min(tolerance, 1.1) : tolerance;
+        double tol = openAiFamily(model) || com.llmate.routing.tokenizer.Tokenizers.forModel(model) != null
+                ? Math.min(tolerance, 1.1) : tolerance;
         if (estimate > window * tol) {
             throw new LlmProviderException(provider, "HTTP 400: prompt of about " + estimate
                     + " tokens exceeds the context window of " + provider + "/" + model + " (" + window + ")",
