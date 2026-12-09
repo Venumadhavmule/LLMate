@@ -40,7 +40,15 @@ final class CostService {
             return null;
         }
         var r = new ProviderResolution(null, servedBy.substring(0, slash), servedBy.substring(slash + 1));
-        return adjusted(r.resolvedProvider(), CostCalculator.of(router.deployments().price(r).orElse(null), usage));
+        return adjusted(r.resolvedProvider(), computed(router.deployments().price(r).orElse(null), usage));
+    }
+
+    /** The provider-reported cost when the response carried one, else the price-table cost (LiteLLM: response cost first). */
+    private static CostCalculator.Cost computed(double[] price, com.llmate.model.LlmUsage usage) {
+        if (usage != null && usage.getReportedCost() != null) {
+            return new CostCalculator.Cost(usage.getReportedCost(), 0);
+        }
+        return CostCalculator.of(price, usage);
     }
 
     /** Cost of {@code n} generated images at the per-image price of the target behind {@code servedBy}; null when unpriced. */
@@ -60,6 +68,28 @@ final class CostService {
     /** Cost of {@code seconds} of transcribed audio at the per-second price of the target behind {@code servedBy}; null when unpriced. */
     Double secondCostOfServed(String servedBy, double seconds) {
         return unitCost(servedBy, 1, i -> i.secondCost() == null ? null : i.secondCost() * seconds, 1d);
+    }
+
+    /**
+     * Cost of a token-priced transcription (LiteLLM {@code generic_cost_per_token}): audio input tokens at the audio
+     * price, text input tokens at the input price, output tokens at the output price. Null when the model declares
+     * no token price (a per-second model such as whisper).
+     */
+    Double tokenTranscriptionCostOfServed(String servedBy, com.llmate.model.LlmTranscriptionResponse.TokenUsage u) {
+        int slash = servedBy == null ? -1 : servedBy.indexOf('/');
+        if (slash < 0 || u == null) {
+            return null;
+        }
+        var r = new ProviderResolution(null, servedBy.substring(0, slash), servedBy.substring(slash + 1));
+        var info = infoOf(r).orElse(null);
+        if (info == null || (info.audioInCost() == null && info.inCost() == null && info.outCost() == null)) {
+            return null;
+        }
+        double audio = info.audioInCost() != null ? info.audioInCost() : info.inCost() != null ? info.inCost() : 0;
+        double text = info.inCost() != null ? info.inCost() : 0;
+        double out = info.outCost() != null ? info.outCost() : 0;
+        double usd = (u.audioTokens() * audio + u.textTokens() * text + u.outputTokens() * out) / 1_000_000d;
+        return usd * costFactor(r.resolvedProvider()) + fixedAmount(r.resolvedProvider());
     }
 
     private Double unitCost(String servedBy, long units, java.util.function.Function<com.llmate.routing.ModelCatalog.Info, Double> price,
@@ -100,7 +130,7 @@ final class CostService {
     /** Cost of a response from the price of the deployment / model that served it; null when unpriced. */
     Double costOf(ProviderResolution served, LlmChatResponse r, LlmChatRequest request) {
         String tenant = request.getTenantId();
-        var c = adjusted(served.resolvedProvider(), CostCalculator.of(router.deployments().price(served).orElse(null), r.getUsage()));
+        var c = adjusted(served.resolvedProvider(), computed(router.deployments().price(served).orElse(null), r.getUsage()));
         if (c == null) {
             return null;
         }

@@ -4,7 +4,7 @@
 Usage: gen-model-catalog.py <litellm json> <output json>
 Keeps chat / embedding models of the providers LLMate has adapters for, keyed "<llmate provider>/<model>".
 Tier (prompt tokens above tierTokens): inCostAbove, outCostAbove, cacheReadCostAbove, cacheWriteCostAbove.
-Fields: in (max input tokens), inCost / outCost / cacheReadCost / cacheWriteCost (USD per million tokens), mode, vision, tools, json, audioInput, reasoning (the last two only when stated), imageCost (per image), charCost (per million characters), secondCost (per second); image / speech / transcription models keep their LiteLLM mode.
+Fields: in (max input tokens), inCost / outCost / cacheReadCost / cacheWriteCost (USD per million tokens), mode, vision, tools, json, audioInput, reasoning (the last two only when stated), imageCost (per image), charCost (per million characters), secondCost (per second), audioInCost (audio-transcription models: audio input token, per million); image / speech / transcription models keep their LiteLLM mode.
 """
 import json, sys
 
@@ -55,6 +55,9 @@ for key, v in src.items():
                               ("input_cost_per_second", "secondCost", 1)):
         if isinstance(v.get(src_k), (int, float)):
             e[dst] = round(v[src_k] * scale, 6)
+    # token-priced transcription (gpt-4o-transcribe): the audio input token price, USD per million tokens
+    if v["mode"] == "audio_transcription" and isinstance(v.get("input_cost_per_audio_token"), (int, float)):
+        e["audioInCost"] = round(v["input_cost_per_audio_token"] * 1e6, 6)
     if v.get("supports_vision"):
         e["vision"] = True
     if v.get("supports_function_calling"):

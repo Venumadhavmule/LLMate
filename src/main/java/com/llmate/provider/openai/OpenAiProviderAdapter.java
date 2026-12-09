@@ -315,13 +315,14 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
             var response = transcriptionModel.get().call(prompt);
             Double duration = null;
             String language = null;
+            LlmTranscriptionResponse.TokenUsage tokens = null;
             if (response.getMetadata() instanceof org.springframework.ai.openai.metadata.OpenAiAudioTranscriptionResponseMetadata m) {
                 duration = m.getDuration();
                 language = m.getLanguage();
+                tokens = TranscriptionUsage.of(m.getNativeUsage());
             }
             return new LlmTranscriptionResponse(providerId(), request.getModel(), response.getResult().getOutput(), language,
-                    duration,
-                    null);
+                    duration, null, tokens);
         } catch (Exception ex) {
             throw mapException(providerId(), ex);
         }

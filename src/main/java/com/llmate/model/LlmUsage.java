@@ -19,6 +19,13 @@ public class LlmUsage {
     private int cacheCreationTokens;
     /** Completion tokens spent on reasoning (a subset of {@code completionTokens}). */
     private int reasoningTokens;
+    /** Cost (USD) the provider reported with the response (OpenRouter-style {@code usage.cost}); null when absent. */
+    private Double reportedCost;
+
+    public LlmUsage(int promptTokens, int completionTokens, int totalTokens, int cachedTokens, int cacheCreationTokens,
+            int reasoningTokens) {
+        this(promptTokens, completionTokens, totalTokens, cachedTokens, cacheCreationTokens, reasoningTokens, null);
+    }
 
     public LlmUsage(int promptTokens, int completionTokens, int totalTokens, int cachedTokens, int cacheCreationTokens) {
         this(promptTokens, completionTokens, totalTokens, cachedTokens, cacheCreationTokens, 0);

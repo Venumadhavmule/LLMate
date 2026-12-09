@@ -42,13 +42,28 @@ public final class UsageDetails {
         Object cd = call(nativeUsage, "completionTokensDetails");
         Long rt = cd == null ? null : number(cd, "reasoningTokens");
         int reasoning = rt == null ? 0 : (int) (long) rt;
-        if (read <= 0 && write <= 0 && reasoning <= 0) {
+        Double cost = reportedCost(nativeUsage);
+        if (read <= 0 && write <= 0 && reasoning <= 0 && cost == null) {
             return base;
         }
         int prompt = base.getPromptTokens() + (separate ? (int) (read + write) : 0);
         LlmUsage out = new LlmUsage(prompt, base.getCompletionTokens(), prompt + base.getCompletionTokens(),
-                (int) read, (int) write, reasoning);
+                (int) read, (int) write, reasoning, cost);
         return out;
+    }
+
+    /**
+     * The cost the provider reported ({@code usage.cost}, OpenRouter style): a {@code cost()} accessor, or the
+     * {@code cost} entry of the SDK's additional properties (the OpenAI Java SDK keeps unknown fields there).
+     */
+    static Double reportedCost(Object nativeUsage) {
+        Object v = call(nativeUsage, "cost");
+        if (v == null && call(nativeUsage, "_additionalProperties") instanceof java.util.Map<?, ?> m) {
+            v = m.get("cost");
+            Object num = v == null ? null : call(v, "asNumber");
+            v = num != null ? num : v;
+        }
+        return v instanceof Number n && n.doubleValue() >= 0 ? n.doubleValue() : null;
     }
 
     private static Long number(Object o, String method) {

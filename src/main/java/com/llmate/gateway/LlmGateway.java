@@ -1035,7 +1035,16 @@ public class LlmGateway {
      * duration; null when the duration or the price is unknown (the audio is not decoded to measure it).
      */
     public Double transcriptionCostOfServed(String servedBy, LlmTranscriptionResponse response) {
-        if (response == null || response.getDuration() == null || response.getDuration() <= 0) {
+        if (response == null) {
+            return null;
+        }
+        if (response.getTokenUsage() != null) {
+            Double byTokens = costs.tokenTranscriptionCostOfServed(servedBy, response.getTokenUsage());
+            if (byTokens != null) {
+                return byTokens;
+            }
+        }
+        if (response.getDuration() == null || response.getDuration() <= 0) {
             return null;
         }
         return secondCostOfServed(servedBy, response.getDuration());

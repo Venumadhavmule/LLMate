@@ -1520,7 +1520,7 @@ public class DeploymentRegistry {
                 o[0] != null ? o[0] : i.vision(), o[1] != null ? o[1] : i.tools(), o[2] != null ? o[2] : i.json(),
                 i.cacheReadCost(), i.cacheWriteCost(), i.tierTokens(), i.inCostAbove(), i.outCostAbove(),
                 i.cacheReadCostAbove(), i.cacheWriteCostAbove(), i.imageCost(), i.charCost(), i.imageCostBySize(), o[4] != null ? o[4] : i.reasoning(), i.secondCost(), o[3] != null ? o[3] : i.audioInput(),
-                i.assistantPrefill()));
+                i.assistantPrefill(), i.audioInCost()));
     }
 
     /** Context window configured on the deployment a resolution points to, or null. */
