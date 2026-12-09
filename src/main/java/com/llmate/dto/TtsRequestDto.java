@@ -20,4 +20,6 @@ public class TtsRequestDto {
   private Integer numRetries;
   /** Optional per-request timeout in seconds (LiteLLM {@code timeout}); null = adapter's own timeouts. */
   private Double timeout;
+  /** Optional routing tags (as {@code providerOptions.tags} on chat): restrict the pick of a model group. */
+  private java.util.List<String> tags;
 }

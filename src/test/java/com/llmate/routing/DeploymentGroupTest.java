@@ -1,0 +1,529 @@
+package com.llmate.routing;
+
+import com.llmate.config.LlmateProperties;
+import com.llmate.exception.LlmProviderException;
+import com.llmate.model.LlmChatResponse;
+import com.llmate.provider.LlmProviderAdapter;
+import com.llmate.provider.ProviderClientFactory;
+import com.llmate.provider.ProviderRegistry;
+import com.llmate.routing.RouterTestSupport.FakeAdapter;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import static com.llmate.routing.RouterTestSupport.request;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class DeploymentGroupTest {
+
+    /** Factory handing out scripted fakes, one per deployment id. */
+    static final class FakeFactory implements ProviderClientFactory {
+        final Map<String, FakeAdapter> made = new java.util.LinkedHashMap<>();
+
+        @Override
+        public String providerType() {
+            return "openai-compatible";
+        }
+
+        @Override
+        public LlmProviderAdapter create(Deployment d) {
+            return made.computeIfAbsent(d.id(), FakeAdapter::new);
+        }
+    }
+
+    private static LlmateProperties.ModelEntry entry(String name, String model, double weight) {
+        LlmateProperties.ModelEntry e = new LlmateProperties.ModelEntry();
+        e.setName(name);
+        e.setModel(model);
+        e.setBaseUrl("http://x");
+        e.setWeight(weight);
+        return e;
+    }
+
+    private static final class Setup {
+        final LlmateProperties props = new LlmateProperties();
+        final FakeFactory factory = new FakeFactory();
+        final ProviderRegistry registry = new ProviderRegistry(List.of());
+        LlmRouter router;
+        com.llmate.gateway.LlmGateway gateway;
+
+        Setup(double random, LlmateProperties.ModelEntry... entries) {
+            this(random, "simple-shuffle", entries);
+        }
+
+        Setup(double random, String strategy, LlmateProperties.ModelEntry... entries) {
+            props.getRouting().setStrategy(strategy);
+            props.setModelList(new ArrayList<>(List.of(entries)));
+            DeploymentRegistry dr = new DeploymentRegistry(props, registry, List.of(factory), () -> random);
+            router = new LlmRouter(registry, props, dr);
+            gateway = new com.llmate.gateway.LlmGateway(router, registry, List.of(), new com.llmate.memory.LlmChatMemoryService(),
+                    props, new RetryPolicy(props), RoutingMetrics.none(), d -> { }, () -> 0.0);
+        }
+    }
+
+    @Test
+    void deploymentIdAddressesThatExactDeploymentBypassingSelection() {
+        Setup s = new Setup(0.1, entry("gpt-4o", "m-a", 1), entry("gpt-4o", "m-b", 1));
+        // random 0.1 would pick m-a; the id "gpt-4o-2" must force m-b, as "id/model" shorthand or explicit provider
+        assertThat(s.router.resolve(null, "gpt-4o-2/m-b").describe()).isEqualTo("gpt-4o-2/m-b");
+        assertThat(s.router.resolve("gpt-4o-2", "m-b").describe()).isEqualTo("gpt-4o-2/m-b");
+        // bare id (specific_deployment style), case-insensitive
+        assertThat(s.router.resolve(null, "GPT-4o-2").describe()).isEqualTo("gpt-4o-2/m-b");
+    }
+
+    @Test
+    void requestStrategyOverridesTheGroupStrategyForThePrimaryPick() {
+        Setup s = new Setup(0.1, entry("gpt-4o", "m-a", 1), entry("gpt-4o", "m-b", 1));
+        s.router.deployments().stats().begin("gpt-4o-1/m-a"); // m-a busy
+        assertThat(s.router.resolve(request(null, "gpt-4o")).describe()).isEqualTo("gpt-4o-1/m-a"); // shuffle, 0.1
+        var req = com.llmate.model.LlmChatRequest.builder().model("gpt-4o").userMessage("hi")
+                .providerOptions(Map.of("routing_strategy", "least-busy")).build();
+        assertThat(s.router.resolve(req).describe()).isEqualTo("gpt-4o-2/m-b");
+        var bad = com.llmate.model.LlmChatRequest.builder().model("gpt-4o").userMessage("hi")
+                .providerOptions(Map.of("routing_strategy", "nope")).build();
+        assertThatThrownBy(() -> s.router.resolve(bad)).isInstanceOf(com.llmate.exception.LlmException.class);
+    }
+
+    @Test
+    void requestTagsRestrictTheGroupPick() {
+        LlmateProperties.ModelEntry a = entry("gpt-4o", "m-a", 1), b = entry("gpt-4o", "m-b", 1), c = entry("gpt-4o", "m-c", 1);
+        a.setTags(new java.util.LinkedHashSet<>(List.of("EU")));
+        b.setTags(new java.util.LinkedHashSet<>(List.of("us")));
+        c.setTags(new java.util.LinkedHashSet<>(List.of("default")));
+        Setup s = new Setup(0.1, a, b, c);
+        java.util.function.Function<Object, String> pick = tags -> s.router.resolve(
+                com.llmate.model.LlmChatRequest.builder().model("gpt-4o").userMessage("hi")
+                        .providerOptions(Map.of("tags", tags)).build()).describe();
+        assertThat(pick.apply(List.of("us"))).isEqualTo("gpt-4o-2/m-b");
+        assertThat(pick.apply("eu, x")).isEqualTo("gpt-4o-1/m-a");
+        assertThat(pick.apply(List.of("unknown"))).isEqualTo("gpt-4o-3/m-c"); // default-tagged
+        assertThat(s.router.resolve(request(null, "gpt-4o")).describe()).isEqualTo("gpt-4o-1/m-a"); // no tags: no filter
+    }
+
+    @Test
+    void tagSyntaxSupportsExclusionAndRequirement() {
+        LlmateProperties.ModelEntry a = entry("gpt-4o", "m-a", 1), b = entry("gpt-4o", "m-b", 1), c = entry("gpt-4o", "m-c", 1);
+        a.setTags(new java.util.LinkedHashSet<>(List.of("eu", "fast")));
+        b.setTags(new java.util.LinkedHashSet<>(List.of("eu")));
+        c.setTags(new java.util.LinkedHashSet<>(List.of("us", "fast")));
+        Setup s = new Setup(0.1, a, b, c);
+        java.util.function.Function<String, String> pick = tags -> s.router.resolve(
+                com.llmate.model.LlmChatRequest.builder().model("gpt-4o").userMessage("hi")
+                        .providerOptions(Map.of("tags", tags)).build()).describe();
+        assertThat(pick.apply("!eu")).isEqualTo("gpt-4o-3/m-c");
+        assertThat(pick.apply("eu,!fast")).isEqualTo("gpt-4o-2/m-b");
+        assertThat(pick.apply("&eu,&fast")).isEqualTo("gpt-4o-1/m-a");
+        assertThat(pick.apply("!eu,!us")).isEqualTo("gpt-4o-1/m-a"); // would empty the group: ignored
+    }
+
+    @Test
+    void tagPrefixWithTrailingStarMatchesTagFamilies() {
+        LlmateProperties.ModelEntry a = entry("gpt-4o", "m-a", 1), b = entry("gpt-4o", "m-b", 1);
+        a.setTags(new java.util.LinkedHashSet<>(List.of("team-red")));
+        b.setTags(new java.util.LinkedHashSet<>(List.of("team-blue", "eu")));
+        Setup s = new Setup(0.1, a, b);
+        java.util.function.Function<String, String> pick = tags -> s.router.resolve(
+                com.llmate.model.LlmChatRequest.builder().model("gpt-4o").userMessage("hi")
+                        .providerOptions(Map.of("tags", tags)).build()).describe();
+        assertThat(pick.apply("team-b*")).isEqualTo("gpt-4o-2/m-b");
+        assertThat(pick.apply("!team-b*")).isEqualTo("gpt-4o-1/m-a");
+        assertThat(pick.apply("&team-*,&eu")).isEqualTo("gpt-4o-2/m-b");
+    }
+
+    @Test
+    void fallbackTargetsAreResolvedWithTheRequestTags() {
+        LlmateProperties.ModelEntry a = entry("gpt-4o", "m-a", 1), b = entry("gpt-4o", "m-b", 1);
+        a.setTags(new java.util.LinkedHashSet<>(List.of("eu")));
+        b.setTags(new java.util.LinkedHashSet<>(List.of("us")));
+        Setup s = new Setup(0.1, a, b);
+        assertThat(s.router.resolveTarget("gpt-4o", java.util.Set.of("us")).orElseThrow().describe()).isEqualTo("gpt-4o-2/m-b");
+        assertThat(s.router.resolveTarget("gpt-4o", java.util.Set.of()).orElseThrow().describe()).isEqualTo("gpt-4o-1/m-a");
+    }
+
+    @Test
+    void siblingsMatchingTheTagsComeFirst() {
+        LlmateProperties.ModelEntry a = entry("gpt-4o", "m-a", 1), b = entry("gpt-4o", "m-b", 1), c = entry("gpt-4o", "m-c", 1);
+        a.setTags(new java.util.LinkedHashSet<>(List.of("eu")));
+        b.setTags(new java.util.LinkedHashSet<>(List.of("us")));
+        c.setTags(new java.util.LinkedHashSet<>(List.of("eu")));
+        Setup s = new Setup(0.1, a, b, c);
+        ProviderResolution primary = s.router.resolveTarget("gpt-4o", java.util.Set.of("eu")).orElseThrow();
+        assertThat(s.router.deployments().siblings(primary, java.util.Set.of("eu")))
+                .extracting(ProviderResolution::describe).containsExactly("gpt-4o-3/m-c", "gpt-4o-2/m-b");
+        assertThat(s.router.deployments().siblings(primary)).extracting(ProviderResolution::describe)
+                .containsExactly("gpt-4o-2/m-b", "gpt-4o-3/m-c");
+    }
+
+    @Test
+    void listTagsAndDefaultTagsApplyToNonChatResolution() {
+        LlmateProperties.ModelEntry a = entry("gpt-4o", "m-a", 1), b = entry("gpt-4o", "m-b", 1);
+        a.setTags(new java.util.LinkedHashSet<>(List.of("eu")));
+        b.setTags(new java.util.LinkedHashSet<>(List.of("us")));
+        Setup s = new Setup(0.1, a, b);
+        assertThat(s.router.resolve(null, "gpt-4o", s.router.effectiveTags(List.of(" US ")))).extracting(ProviderResolution::describe)
+                .isEqualTo("gpt-4o-2/m-b");
+        assertThat(s.router.resolve(null, "gpt-4o", s.router.effectiveTags((List<String>) null)).describe()).isEqualTo("gpt-4o-1/m-a");
+        s.props.getRouting().setDefaultTags(List.of("us"));
+        assertThat(s.router.resolve(null, "gpt-4o", s.router.effectiveTags((List<String>) null)).describe()).isEqualTo("gpt-4o-2/m-b");
+    }
+
+    @Test
+    void everyEnabledProviderGetsAnImplicitWildcardDeployment() {
+        ProviderRegistry providers = new ProviderRegistry(List.of(new FakeAdapter("openai"), new FakeAdapter("Ollama")));
+        LlmateProperties props = new LlmateProperties();
+        props.setModelList(new ArrayList<>(List.of(entry("gpt-4o", "m-a", 1))));
+        DeploymentRegistry dr = new DeploymentRegistry(props, providers, List.of(new FakeFactory()));
+        assertThat(dr.implicitDeployments()).extracting(Deployment::id).containsExactly("ollama", "openai");
+        assertThat(dr.implicitDeployments()).allSatisfy(d -> assertThat(d.isWildcard()).isTrue());
+        assertThat(dr.implicitDeployments().get(1).group()).isEqualTo("openai/*");
+        assertThat(dr.groups()).containsExactly("gpt-4o"); // model-list deployments are not implicit ones
+    }
+
+    @Test
+    void configuredDefaultTagsApplyWhenRequestHasNone() {
+        LlmateProperties.ModelEntry a = entry("gpt-4o", "m-a", 1), b = entry("gpt-4o", "m-b", 1);
+        a.setTags(new java.util.LinkedHashSet<>(List.of("eu")));
+        b.setTags(new java.util.LinkedHashSet<>(List.of("us")));
+        Setup s = new Setup(0.1, a, b);
+        s.props.getRouting().setDefaultTags(List.of("US"));
+        assertThat(s.router.resolve(request(null, "gpt-4o")).describe()).isEqualTo("gpt-4o-2/m-b");
+        assertThat(s.router.resolve(com.llmate.model.LlmChatRequest.builder().model("gpt-4o").userMessage("hi")
+                .providerOptions(Map.of("tags", "eu")).build()).describe()).isEqualTo("gpt-4o-1/m-a");
+    }
+
+    @Test
+    void requestWeightsReplaceConfiguredWeights() {
+        Setup s = new Setup(0.85, entry("gpt-4o", "m-a", 1), entry("gpt-4o", "m-b", 1));
+        assertThat(s.router.resolve(request(null, "gpt-4o")).describe()).isEqualTo("gpt-4o-2/m-b"); // 0.85 of 2
+        var req = com.llmate.model.LlmChatRequest.builder().model("gpt-4o").userMessage("hi")
+                .providerOptions(Map.of("router_weights", Map.of("GPT-4o-1", 9))).build();
+        assertThat(s.router.resolve(req).describe()).isEqualTo("gpt-4o-1/m-a"); // 0.85 of 10
+        var bad = com.llmate.model.LlmChatRequest.builder().model("gpt-4o").userMessage("hi")
+                .providerOptions(Map.of("router_weights", Map.of("gpt-4o-1", "x"))).build();
+        assertThatThrownBy(() -> s.router.resolve(bad)).isInstanceOf(com.llmate.exception.LlmException.class);
+    }
+
+    @Test
+    void unsetWeightFallsBackToRpmThenTpmThenOne() {
+        var a = entry("g", "m-a", 1); a.setWeight(null); a.setRpm(100);
+        var b = entry("g", "m-b", 1); b.setWeight(null); b.setTpm(300);
+        var c = entry("g", "m-c", 1); c.setWeight(null);
+        LlmateProperties props = new LlmateProperties();
+        props.setModelList(new ArrayList<>(List.of(a, b, c)));
+        DeploymentRegistry dr = new DeploymentRegistry(props, new ProviderRegistry(List.of()), List.of(new FakeFactory()), () -> 0.0);
+        assertThat(dr.deployments("g")).extracting(Deployment::weight).containsExactly(100.0, 300.0, 1.0);
+    }
+
+    @Test
+    void invalidDeploymentsAreSkippedOnlyWhenIgnored() {
+        LlmateProperties props = new LlmateProperties();
+        LlmateProperties.ModelEntry bad = entry("gpt-4o", "m-bad", 0); // weight must be > 0
+        props.setModelList(new ArrayList<>(List.of(bad, entry("gpt-4o", "m-ok", 1))));
+        assertThatThrownBy(() -> new DeploymentRegistry(props, new ProviderRegistry(List.of()),
+                List.of(new FakeFactory()), () -> 0.0)).isInstanceOf(IllegalStateException.class);
+        props.getRouting().setIgnoreInvalidDeployments(true);
+        DeploymentRegistry dr = new DeploymentRegistry(props, new ProviderRegistry(List.of()),
+                List.of(new FakeFactory()), () -> 0.0);
+        assertThat(dr.deployments("gpt-4o")).extracting(Deployment::id).containsExactly("gpt-4o-1");
+    }
+
+    @Test
+    void groupStrategyOverridesTheRouterDefault() {
+        LlmateProperties props = new LlmateProperties();
+        props.getRouting().getGroupStrategy().put("GPT-4o", "least-busy");
+        props.setModelList(new ArrayList<>(List.of(entry("gpt-4o", "m-a", 1), entry("gpt-4o", "m-b", 1),
+                entry("other", "m-c", 1))));
+        DeploymentRegistry dr = new DeploymentRegistry(props, new ProviderRegistry(List.of()), List.of(new FakeFactory()),
+                () -> 0.0);
+        assertThat(dr.strategyOf("gpt-4o")).isEqualTo(SelectionStrategy.LEAST_BUSY);
+        assertThat(dr.strategyOf("other")).isEqualTo(SelectionStrategy.SIMPLE_SHUFFLE);
+        props.getRouting().getGroupStrategy().put("x", "nope");
+        assertThatThrownBy(() -> new DeploymentRegistry(props, new ProviderRegistry(List.of()), List.of(new FakeFactory()),
+                () -> 0.0)).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void groupResolvesToAWeightedDeploymentAndIdsDefaultToNameIndex() {
+        Setup s = new Setup(0.9, entry("gpt-4o", "m-a", 1), entry("gpt-4o", "m-b", 3));
+        assertThat(s.router.resolve(request(null, "gpt-4o")).describe()).isEqualTo("gpt-4o-2/m-b"); // 0.9*4=3.6 > 1
+        Setup lo = new Setup(0.1, entry("gpt-4o", "m-a", 1), entry("gpt-4o", "m-b", 3));
+        assertThat(lo.router.resolve(request(null, "GPT-4o")).describe()).isEqualTo("gpt-4o-1/m-a");
+    }
+
+    @Test
+    void orderTiersAreUsedOnlyWhenTheBetterTierFails() {
+        LlmateProperties.ModelEntry backup = entry("gpt-4o", "m-b", 1);
+        backup.setOrder(2);
+        Setup s = new Setup(0.0, backup, entry("gpt-4o", "m-a", 1));
+        assertThat(s.router.resolve(request(null, "gpt-4o")).describe()).isEqualTo("gpt-4o-2/m-a");
+        s.props.getRouting().getRetry().setNumRetries(0);
+        s.factory.made.get("gpt-4o-2").thenFail(new LlmProviderException("gpt-4o-2", "boom", 500));
+        s.factory.made.get("gpt-4o-1").thenOk("from-backup");
+        assertThat(s.gateway.chat(request(null, "gpt-4o")).getServedBy()).isEqualTo("gpt-4o-1/m-b");
+        LlmateProperties.ModelEntry bad = entry("g", "m", 1);
+        bad.setOrder(0);
+        LlmateProperties p = new LlmateProperties();
+        p.setModelList(List.of(bad));
+        assertThatThrownBy(() -> new DeploymentRegistry(p, new ProviderRegistry(List.of()), List.of(new FakeFactory())))
+                .hasMessageContaining("order");
+    }
+
+    @Test
+    void failureFailsOverToTheOtherDeploymentOfTheGroup() {
+        Setup s = new Setup(0.0, entry("gpt-4o", "m-a", 1), entry("gpt-4o", "m-b", 1));
+        s.props.getRouting().getRetry().setNumRetries(0);
+        s.factory.made.get("gpt-4o-1").thenFail(new LlmProviderException("gpt-4o-1", "boom", 500));
+        s.factory.made.get("gpt-4o-2").thenOk("from-b");
+        LlmChatResponse r = s.gateway.chat(request(null, "gpt-4o"));
+        assertThat(r.getServedBy()).isEqualTo("gpt-4o-2/m-b");
+        assertThat(r.getAttempted()).containsExactly("gpt-4o-1/m-a", "gpt-4o-2/m-b");
+        assertThat(r.getFallbackDepth()).isEqualTo(1);
+    }
+
+    @Test
+    void groupNameWinsOverProviderShorthandAndOthersAreUntouched() {
+        Setup s = new Setup(0.0, entry("fast", "m", 1));
+        assertThat(s.router.deployments().isGroup("FAST")).isTrue();
+        assertThat(s.router.deployments().siblings(s.router.resolve(request(null, "fast")))).isEmpty();
+    }
+
+    @Test
+    void invalidEntriesRefuseToStart() {
+        LlmateProperties p = new LlmateProperties();
+        LlmateProperties.ModelEntry bad = entry("g", "m", 1);
+        bad.setProvider("nope");
+        p.setModelList(List.of(bad));
+        assertThatThrownBy(() -> new DeploymentRegistry(p, new ProviderRegistry(List.of()), List.of(new FakeFactory())))
+                .hasMessageContaining("unsupported provider");
+        p.setModelList(List.of(entry("g", "m", 0)));
+        assertThatThrownBy(() -> new DeploymentRegistry(p, new ProviderRegistry(List.of()), List.of(new FakeFactory())))
+                .hasMessageContaining("weight");
+    }
+
+    @Test
+    void openAiFactoryBuildsAPerDeploymentAdapterWithoutNetwork() {
+        Deployment d = new Deployment("oa-eu", "gpt-4o", "openai", "gpt-4o", "k", "http://localhost:1/v1", 1);
+        LlmProviderAdapter a = new com.llmate.provider.openai.OpenAiProviderAdapter.Factory().create(d);
+        assertThat(a.providerId()).isEqualTo("oa-eu");
+        assertThat(a.capabilities()).contains(com.llmate.model.LlmCapability.CHAT,
+                com.llmate.model.LlmCapability.EMBEDDINGS).doesNotContain(com.llmate.model.LlmCapability.MODERATION);
+    }
+
+    @Test
+    void anthropicAndMistralFactoriesBuildPerDeploymentAdapters() {
+        Deployment a = new Deployment("claude-1", "smart", "anthropic", "claude-sonnet-5-5", "k", "http://localhost:1", 1);
+        Deployment m = new Deployment("mistral-1", "eu", "mistral", "mistral-small-latest", "k", "http://localhost:1", 1);
+        assertThat(new com.llmate.provider.anthropic.AnthropicProviderAdapter.Factory().create(a).providerId())
+                .isEqualTo("claude-1");
+        assertThat(new com.llmate.provider.mistral.MistralProviderAdapter.Factory().create(m).providerId())
+                .isEqualTo("mistral-1");
+    }
+
+    @Test
+    void ollamaFactoryBuildsADeploymentWithoutKey() {
+        Deployment d = new Deployment("ollama-1", "local", "ollama", "llama3.2", null, "http://localhost:1", 1);
+        LlmProviderAdapter a = new com.llmate.provider.ollama.OllamaProviderAdapter.Factory().create(d);
+        assertThat(a.providerId()).isEqualTo("ollama-1");
+        assertThat(a.capabilities()).contains(com.llmate.model.LlmCapability.EMBEDDINGS);
+    }
+
+    private static Setup withStrategy(String strategy, LlmateProperties.ModelEntry... entries) {
+        return new Setup(0.0, strategy, entries);
+    }
+
+    @Test
+    void leastBusyAvoidsTheDeploymentWithRequestsInFlight() {
+        Setup s = withStrategy("least-busy", entry("g", "m-a", 1), entry("g", "m-b", 1));
+        assertThat(s.router.resolve(request(null, "g")).describe()).isEqualTo("g-1/m-a"); // tie: first
+        s.router.deployments().stats().begin("g-1/m-a");
+        assertThat(s.router.resolve(request(null, "g")).describe()).isEqualTo("g-2/m-b");
+        s.router.deployments().stats().end("g-1/m-a", -1);
+        assertThat(s.router.deployments().stats().inFlight("g-1/m-a")).isZero();
+    }
+
+    @Test
+    void latencyStrategyTriesUnmeasuredFirstThenTheFastest() {
+        Setup s = withStrategy("latency-based-routing", entry("g", "m-a", 1), entry("g", "m-b", 1));
+        var st = s.router.deployments().stats();
+        st.end("g-1/m-a", 500);
+        assertThat(s.router.resolve(request(null, "g")).describe()).isEqualTo("g-2/m-b"); // unmeasured
+        st.end("g-2/m-b", 900);
+        assertThat(s.router.resolve(request(null, "g")).describe()).isEqualTo("g-1/m-a"); // faster
+        assertThat(st.latency("g-1/m-a")).isEqualTo(500.0);
+    }
+
+    @Test
+    void gatewayCountsInFlightAndRecordsLatencyOfADeployment() {
+        Setup s = withStrategy("least-busy", entry("g", "m-a", 1));
+        s.factory.made.get("g-1").thenOk("x");
+        s.gateway.chat(request(null, "g"));
+        assertThat(s.router.deployments().stats().inFlight("g-1/m-a")).isZero();
+        assertThat(s.router.deployments().stats().latency("g-1/m-a")).isGreaterThanOrEqualTo(0.0);
+    }
+
+    @Test
+    void unknownStrategyRefusesToStart() {
+        assertThatThrownBy(() -> SelectionStrategy.parse("nope")).hasMessageContaining("supported");
+    }
+
+    @Test
+    void streamingCountsInFlightUntilTheStreamEnds() {
+        Setup s = withStrategy("least-busy", entry("g", "m-a", 1));
+        s.factory.made.get("g-1").thenStream(() -> RouterTestSupport.tokens("g-1", "a", "b"));
+        s.gateway.chatStream(request(null, "g")).collectList().block(java.time.Duration.ofSeconds(5));
+        assertThat(s.router.deployments().stats().inFlight("g-1/m-a")).isZero();
+        assertThat(s.router.deployments().stats().latency("g-1/m-a")).isGreaterThanOrEqualTo(0.0);
+    }
+
+    @Test
+    void maxParallelRequestsSkipsASaturatedDeploymentUnlessAllAre() {
+        LlmateProperties.ModelEntry a = entry("g", "m-a", 1);
+        a.setMaxParallelRequests(1);
+        Setup s = new Setup(0.0, a, entry("g", "m-b", 1));
+        var st = s.router.deployments().stats();
+        assertThat(s.router.resolve(request(null, "g")).describe()).isEqualTo("g-1/m-a");
+        st.begin("g-1/m-a");
+        assertThat(s.router.resolve(request(null, "g")).describe()).isEqualTo("g-2/m-b");
+        LlmateProperties.ModelEntry only = entry("h", "m", 1);
+        only.setMaxParallelRequests(1);
+        Setup t = new Setup(0.0, only);
+        t.router.deployments().stats().begin("h-1/m");
+        assertThat(t.router.resolve(request(null, "h")).describe()).isEqualTo("h-1/m"); // safety net
+    }
+
+    @Test
+    void hardLimitsRefuseALoneSaturatedDeployment() {
+        LlmateProperties.ModelEntry only = entry("h", "m", 1);
+        only.setMaxParallelRequests(1);
+        Setup t = new Setup(0.0, only);
+        t.factory.made.get("h-1").thenOk("x");
+        t.router.deployments().stats().begin("h-1/m");
+        assertThat(t.gateway.chat(request(null, "h")).getServedBy()).isEqualTo("h-1/m"); // soft: still called
+        t.props.getRouting().setHardLimits(true);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> t.gateway.chat(request(null, "h")))
+                .isInstanceOf(com.llmate.exception.LlmRateLimitException.class);
+    }
+
+    @Test
+    void hardLimitsAlsoApplyToNonChatCalls() {
+        var embedder = new NonChatCallLoopTest.OpAdapter("h-1", 0, com.llmate.model.LlmCapability.EMBEDDINGS);
+        LlmateProperties.ModelEntry only = entry("h", "m", 1);
+        only.setMaxParallelRequests(1);
+        LlmateProperties props = new LlmateProperties();
+        props.setModelList(new ArrayList<>(List.of(only)));
+        ProviderRegistry registry = new ProviderRegistry(List.of());
+        ProviderClientFactory f = new ProviderClientFactory() {
+            public String providerType() { return "openai-compatible"; }
+            public LlmProviderAdapter create(Deployment d) { return embedder; }
+        };
+        LlmRouter router = new LlmRouter(registry, props, new DeploymentRegistry(props, registry, List.of(f), () -> 0.0));
+        var gateway = new com.llmate.gateway.LlmGateway(router, registry, List.of(),
+                new com.llmate.memory.LlmChatMemoryService(), props, new RetryPolicy(props), RoutingMetrics.none(),
+                d -> { }, () -> 0.0);
+        props.getRouting().setHardLimits(true);
+        router.deployments().stats().begin("h-1/m");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> gateway.embed(
+                com.llmate.model.LlmEmbeddingRequest.single(null, "h", "hi")))
+                .isInstanceOf(com.llmate.exception.LlmRateLimitException.class);
+    }
+
+    @Test
+    void rpmAndTpmAreSoftPerMinuteCapsOverASlidingWindow() {
+        long[] now = { 1_000_000 };
+        var st = new DeploymentStats(() -> now[0]);
+        st.begin("k");
+        st.begin("k");
+        st.addTokens("k", 700);
+        assertThat(st.requestsLastMinute("k")).isEqualTo(2);
+        assertThat(st.tokensLastMinute("k")).isEqualTo(700);
+        now[0] += 60_001;
+        assertThat(st.requestsLastMinute("k")).isZero();
+        assertThat(st.tokensLastMinute("k")).isZero();
+
+        LlmateProperties.ModelEntry a = entry("g", "m-a", 1);
+        a.setRpm(1);
+        Setup s = new Setup(0.0, a, entry("g", "m-b", 1));
+        s.router.deployments().stats().begin("g-1/m-a");
+        assertThat(s.router.resolve(request(null, "g")).describe()).isEqualTo("g-2/m-b");
+        LlmateProperties.ModelEntry t = entry("h", "m-a", 1);
+        t.setTpm(100);
+        Setup u = new Setup(0.0, t, entry("h", "m-b", 1));
+        u.router.deployments().stats().addTokens("h-1/m-a", 100);
+        assertThat(u.router.resolve(request(null, "h")).describe()).isEqualTo("h-2/m-b");
+    }
+
+    @Test
+    void usageStrategyPicksFewestTokensThenFewestRequests() {
+        Setup s = withStrategy("usage-based-routing", entry("g", "m-a", 1), entry("g", "m-b", 1));
+        var st = s.router.deployments().stats();
+        st.addTokens("g-1/m-a", 500);
+        assertThat(s.router.resolve(request(null, "g")).describe()).isEqualTo("g-2/m-b");
+        st.addTokens("g-2/m-b", 500);
+        st.begin("g-1/m-a");
+        assertThat(s.router.resolve(request(null, "g")).describe()).isEqualTo("g-2/m-b"); // tie on tokens, fewer requests
+    }
+
+    @Test
+    void costStrategyPicksTheCheapestAndUnpricedComeLast() {
+        LlmateProperties.ModelEntry a = entry("g", "m-a", 1), b = entry("g", "m-b", 1), c = entry("g", "m-c", 1);
+        a.setCostPerMillionTokens(5.0);
+        b.setCostPerMillionTokens(0.5);
+        Setup s = withStrategy("cost-based-routing", a, b, c);
+        assertThat(s.router.resolve(request(null, "g")).describe()).isEqualTo("g-2/m-b");
+        LlmateProperties.ModelEntry u1 = entry("h", "m-a", 1), u2 = entry("h", "m-b", 1);
+        u2.setCostPerMillionTokens(9.0);
+        assertThat(withStrategy("cost-based-routing", u1, u2).router.resolve(request(null, "h")).describe()).isEqualTo("h-2/m-b");
+    }
+
+    @Test
+    void sessionAffinityKeepsADeploymentUntilItCoolsOrExpires() {
+        // a stateful random: the first pick is m-b, later picks would be m-a
+        double[] r = {0.9};
+        LlmateProperties props = new LlmateProperties();
+        props.getRouting().setAffinityEnabled(true);
+        props.getRouting().setAffinityTtl(java.time.Duration.ofSeconds(60));
+        props.setModelList(new ArrayList<>(List.of(entry("g", "m-a", 1), entry("g", "m-b", 1))));
+        ProviderRegistry registry = new ProviderRegistry(List.of());
+        DeploymentRegistry dr = new DeploymentRegistry(props, registry, List.of(new FakeFactory()), () -> r[0]);
+        long[] now = {1000};
+        dr.clock = () -> now[0];
+        LlmRouter router = new LlmRouter(registry, props, dr);
+        java.util.function.Function<String, String> pick = sid -> router.resolve(
+                com.llmate.model.LlmChatRequest.builder().model("g").userMessage("hi")
+                        .providerOptions(sid == null ? Map.of() : Map.of("session_id", sid)).build()).describe();
+        assertThat(pick.apply("s1")).isEqualTo("g-2/m-b");
+        r[0] = 0.1;
+        assertThat(pick.apply("s1")).isEqualTo("g-2/m-b");   // pinned
+        assertThat(pick.apply("s2")).isEqualTo("g-1/m-a");   // another session, fresh pick
+        assertThat(pick.apply(null)).isEqualTo("g-1/m-a");   // no session: no pin
+        // re-pin after a failover served by m-a
+        router.rePin(com.llmate.model.LlmChatRequest.builder().model("g").userMessage("hi")
+                .providerOptions(Map.of("session_id", "s1")).build(), router.resolve(null, "g")); // r = 0.1: a group pick of m-a
+        r[0] = 0.9;
+        assertThat(pick.apply("s1")).isEqualTo("g-1/m-a");
+        now[0] += 61_000;                                      // expired
+        assertThat(pick.apply("s1")).isEqualTo("g-2/m-b");
+    }
+
+    @Test
+    void aSaturatedPinnedDeploymentIsNotReused() {
+        LlmateProperties props = new LlmateProperties();
+        props.getRouting().setAffinityEnabled(true);
+        LlmateProperties.ModelEntry a = entry("g", "m-a", 1), b = entry("g", "m-b", 1);
+        a.setMaxParallelRequests(1);
+        props.setModelList(new ArrayList<>(List.of(a, b)));
+        ProviderRegistry registry = new ProviderRegistry(List.of());
+        double[] r = {0.1};
+        DeploymentRegistry dr = new DeploymentRegistry(props, registry, List.of(new FakeFactory()), () -> r[0]);
+        LlmRouter router = new LlmRouter(registry, props, dr);
+        com.llmate.model.LlmChatRequest req = com.llmate.model.LlmChatRequest.builder().model("g").userMessage("hi")
+                .providerOptions(Map.of("session_id", "s")).build();
+        assertThat(router.resolve(req).describe()).isEqualTo("g-1/m-a");
+        dr.stats().begin("g-1/m-a");           // m-a is now at its parallel cap
+        r[0] = 0.9;
+        assertThat(router.resolve(req).describe()).isEqualTo("g-2/m-b");
+    }
+}

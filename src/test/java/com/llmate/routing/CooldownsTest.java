@@ -41,6 +41,33 @@ class CooldownsTest {
     }
 
     @Test
+    void deploymentCooldownTimeWinsOverRetryAfterAndDefault() {
+        Rig r = rig(new FakeAdapter("openai").thenOk("x"));
+        AtomicLong now = new AtomicLong(1000);
+        Cooldowns c = r.gateway.cooldowns();
+        c.setClock(now::get);
+        c.setKeyCooldown("d1", java.time.Duration.ofSeconds(30));
+        c.onFailure("d1", err(429, LlmFailureKind.RATE_LIMIT));
+        now.addAndGet(20_000);
+        assertThat(c.isCoolingDown("d1")).isTrue();
+        now.addAndGet(10_001);
+        assertThat(c.isCoolingDown("d1")).isFalse();
+    }
+
+    @Test
+    void soloDeploymentCoolsOnlyWhenBusyAndEverythingFailed() {
+        Rig r = rig(new FakeAdapter("openai").thenOk("x"));
+        Cooldowns c = r.gateway.cooldowns();
+        c.markSolo("d1");
+        c.onFailure("d1", err(429, LlmFailureKind.RATE_LIMIT));
+        assertThat(c.isCoolingDown("d1")).isFalse();
+        for (int i = 0; i < 1000; i++) {
+            c.onFailure("d1", err(429, LlmFailureKind.RATE_LIMIT));
+        }
+        assertThat(c.isCoolingDown("d1")).isTrue();
+    }
+
+    @Test
     void otherFailuresNeedMoreThanAllowedFails() {
         Rig r = rig(new FakeAdapter("openai").thenOk("x"));
         Cooldowns c = r.gateway.cooldowns();

@@ -221,7 +221,7 @@ public class LlmController {
                 body.getModel(),
                 body.getInputs() != null ? body.getInputs() : List.of(),
                 body.getTenantId());
-        var res = gateway.embedWithMeta(request, body.getNumRetries(), body.getTimeout());
+        var res = gateway.embedWithMeta(request, body.getNumRetries(), body.getTimeout(), gateway.router().effectiveTags(body.getTags()));
         return routed(ResponseEntity.ok(), res).body(EmbeddingResponseDto.from(res.value()));
     }
 
@@ -270,6 +270,47 @@ public class LlmController {
         result.put("defaultModel", routing.getDefaultModel());
         result.put("aliases", routing.getAliases());
         result.put("fallbacks", routing.getFallbacks());
+        Map<String, Object> groups = new LinkedHashMap<>();
+        var stats = gateway.router().deployments();
+        for (String g : stats.groups()) {
+            groups.put(g, stats.deployments(g).stream().map(d -> {
+                String key = d.id() + "/" + d.model();
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("id", d.id());
+                m.put("type", d.providerType());
+                m.put("model", d.model());
+                m.put("weight", d.weight());
+                m.put("order", d.order());
+                if (stats.costOf(d.id()) != null) {
+                    m.put("costPerMillionTokens", stats.costOf(d.id()));
+                }
+                if (!d.tags().isEmpty()) {
+                    m.put("tags", new java.util.TreeSet<>(d.tags()));
+                }
+                m.put("maxParallelRequests", d.maxParallelRequests());
+                m.put("rpm", d.rpm());
+                m.put("tpm", d.tpm());
+                if (d.cooldownTime() != null) {
+                    m.put("cooldownTime", d.cooldownTime().toString());
+                }
+                m.put("inFlight", stats.stats().inFlight(key));
+                m.put("avgLatencyMs", stats.stats().latency(key));
+                m.put("coolingDown", gateway.cooldowns().isCoolingDown(key));
+                return m;
+            }).toList());
+        }
+        result.put("strategy", stats.strategy().name());
+        Map<String, String> overrides = new LinkedHashMap<>();
+        for (String g : stats.groups()) {
+            if (stats.strategyOf(g) != stats.strategy()) {
+                overrides.put(g, stats.strategyOf(g).name());
+            }
+        }
+        result.put("groupStrategies", overrides);
+        result.put("groups", groups);
+        result.put("implicitDeployments", stats.implicitDeployments().stream().map(d -> Map.of(
+                "id", d.id(), "group", d.group(), "model", d.model(),
+                "coolingDown", gateway.cooldowns().isCoolingDown(d.id()))).toList());
         return result;
     }
 
@@ -343,7 +384,7 @@ public class LlmController {
                 body.getStyle() != null ? body.getStyle() : "vivid",
                 body.getOptions() != null ? body.getOptions() : Map.of());
 
-        var meta = gateway.generateImageWithMeta(request, body.getNumRetries(), body.getTimeout());
+        var meta = gateway.generateImageWithMeta(request, body.getNumRetries(), body.getTimeout(), gateway.router().effectiveTags(body.getTags()));
         LlmImageResponse response = meta.value();
 
         List<ImageResponseDto.ImageData> data = response.getImages().stream()
@@ -377,7 +418,7 @@ public class LlmController {
                 body.getSpeed() != null ? body.getSpeed() : 1.0f,
                 body.getResponseFormat() != null ? body.getResponseFormat() : "mp3");
 
-        var meta = gateway.textToSpeechWithMeta(request, body.getNumRetries(), body.getTimeout());
+        var meta = gateway.textToSpeechWithMeta(request, body.getNumRetries(), body.getTimeout(), gateway.router().effectiveTags(body.getTags()));
         LlmTtsResponse response = meta.value();
 
         String mediaType = switch (response.getFormat()) {
@@ -408,7 +449,7 @@ public class LlmController {
         LlmModerationRequest request = new LlmModerationRequest(
                 body.getProvider(), body.getModel(), body.getInput());
 
-        var meta = gateway.moderateWithMeta(request, body.getNumRetries(), body.getTimeout());
+        var meta = gateway.moderateWithMeta(request, body.getNumRetries(), body.getTimeout(), gateway.router().effectiveTags(body.getTags()));
         LlmModerationResponse response = meta.value();
 
         return routed(ResponseEntity.ok(), meta).body(new ModerationResponseDto(

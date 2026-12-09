@@ -59,14 +59,42 @@ public class AnthropicProviderAdapter implements LlmProviderAdapter {
 
     private final AnthropicChatModel chatModel;
 
+    private final String id;
+
+    /** One deployment of a model group: own key / base URL. */
+    public AnthropicProviderAdapter(com.llmate.routing.Deployment d) {
+        this.id = d.id();
+        this.chatModel = AnthropicChatModel.builder()
+                .options(AnthropicChatOptions.builder().baseUrl(d.baseUrl()).apiKey(d.apiKey()).maxRetries(0)
+                        .model(d.model()).build())
+                .build();
+        log.info("LLMate >> Anthropic deployment {} ready -> {}", id, d.baseUrl());
+    }
+
+    /** Factory for provider type {@code anthropic}. */
+    @Component
+    public static class Factory implements com.llmate.provider.ProviderClientFactory {
+        @Override
+        public String providerType() {
+            return "anthropic";
+        }
+
+        @Override
+        public LlmProviderAdapter create(com.llmate.routing.Deployment deployment) {
+            return new AnthropicProviderAdapter(deployment);
+        }
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
     public AnthropicProviderAdapter(AnthropicChatModel chatModel) {
+        this.id = "anthropic";
         this.chatModel = chatModel;
         log.info("LLMate >> Anthropic provider ready");
     }
 
     @Override
     public String providerId() {
-        return "anthropic";
+        return id;
     }
 
     @Override
@@ -119,7 +147,7 @@ public class AnthropicProviderAdapter implements LlmProviderAdapter {
                     }
                     return LlmStreamChunk.builder()
                             .id(streamId)
-                            .provider("anthropic")
+                            .provider(providerId())
                             .model(request.getModel())
                             .deltaContent(delta)
                             .finished(done)
@@ -168,12 +196,12 @@ public class AnthropicProviderAdapter implements LlmProviderAdapter {
             int c = u.getCompletionTokens() != null ? u.getTotalTokens().intValue() : 0;
             usage = LlmUsage.of(p, c);
         }
-        return new LlmChatResponse(UUID.randomUUID().toString(), "anthropic", req.getModel(),
+        return new LlmChatResponse(UUID.randomUUID().toString(), providerId(), req.getModel(),
                 List.of(new LlmChoice(0, LlmMessage.assistant(content), finishReason)),
                 usage, Instant.now());
     }
 
     private LlmException mapException(Throwable ex) {
-        return ProviderErrorClassifier.classify("anthropic", ex);
+        return ProviderErrorClassifier.classify(providerId(), ex);
     }
 }

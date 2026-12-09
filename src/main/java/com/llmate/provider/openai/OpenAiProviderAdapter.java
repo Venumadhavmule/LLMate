@@ -66,6 +66,41 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
     private final java.util.Optional<org.springframework.ai.openai.OpenAiAudioSpeechModel> speechModel;
     private final java.util.Optional<org.springframework.ai.openai.OpenAiModerationModel> moderationModel;
 
+    private final String id;
+
+    /** One deployment of a model group: own key / base URL, chat + embeddings (no image / audio / moderation). */
+    public OpenAiProviderAdapter(com.llmate.routing.Deployment d) {
+        this.id = d.id();
+        this.chatModel = OpenAiChatModel.builder()
+                .options(OpenAiChatOptions.builder().baseUrl(d.baseUrl()).apiKey(d.apiKey()).maxRetries(0)
+                        .model(d.model()).temperature(0.7).build())
+                .build();
+        this.embeddingModel = OpenAiEmbeddingModel.builder()
+                .options(OpenAiEmbeddingOptions.builder().baseUrl(d.baseUrl()).apiKey(d.apiKey()).maxRetries(0)
+                        .build())
+                .build();
+        this.imageModel = java.util.Optional.empty();
+        this.transcriptionModel = java.util.Optional.empty();
+        this.speechModel = java.util.Optional.empty();
+        this.moderationModel = java.util.Optional.empty();
+        log.info("LLMate >> OpenAI deployment {} ready -> {}", id, d.baseUrl());
+    }
+
+    /** Factory for provider type {@code openai}. */
+    @Component
+    public static class Factory implements com.llmate.provider.ProviderClientFactory {
+        @Override
+        public String providerType() {
+            return "openai";
+        }
+
+        @Override
+        public LlmProviderAdapter create(com.llmate.routing.Deployment deployment) {
+            return new OpenAiProviderAdapter(deployment);
+        }
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
     public OpenAiProviderAdapter(
             OpenAiChatModel chatModel,
             OpenAiEmbeddingModel embeddingModel,
@@ -73,6 +108,7 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
             java.util.Optional<org.springframework.ai.openai.OpenAiAudioTranscriptionModel> transcriptionModel,
             java.util.Optional<org.springframework.ai.openai.OpenAiAudioSpeechModel> speechModel,
             java.util.Optional<org.springframework.ai.openai.OpenAiModerationModel> moderationModel) {
+        this.id = "openai";
         this.chatModel = chatModel;
         this.embeddingModel = embeddingModel;
         this.imageModel = imageModel;
@@ -84,7 +120,7 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
 
     @Override
     public String providerId() {
-        return "openai";
+        return id;
     }
 
     @Override
@@ -94,18 +130,28 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
 
     @Override
     public Set<LlmCapability> capabilities() {
-        return Set.of(
+        java.util.EnumSet<LlmCapability> caps = java.util.EnumSet.of(
                 LlmCapability.CHAT,
                 LlmCapability.STREAMING,
                 LlmCapability.EMBEDDINGS,
                 LlmCapability.TOOL_CALLING,
                 LlmCapability.VISION,
                 LlmCapability.JSON_MODE,
-                LlmCapability.IMAGE_GENERATION,
-                LlmCapability.AUDIO_TRANSCRIPTION,
-                LlmCapability.AUDIO_TTS,
-                LlmCapability.MODERATION,
                 LlmCapability.MULTIMODAL);
+        // only what is actually wired (a model-list deployment has no image / audio / moderation models)
+        if (imageModel.isPresent()) {
+            caps.add(LlmCapability.IMAGE_GENERATION);
+        }
+        if (transcriptionModel.isPresent()) {
+            caps.add(LlmCapability.AUDIO_TRANSCRIPTION);
+        }
+        if (speechModel.isPresent()) {
+            caps.add(LlmCapability.AUDIO_TTS);
+        }
+        if (moderationModel.isPresent()) {
+            caps.add(LlmCapability.MODERATION);
+        }
+        return caps;
     }
 
     // ── Chat ──────────────────────────────────────────────────
@@ -119,7 +165,7 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
             log.debug("OpenAI [OK] chat tokens={}", result.getUsage().getTotalTokens());
             return result;
         } catch (Exception ex) {
-            throw mapException("openai", ex);
+            throw mapException(providerId(), ex);
         }
     }
 
@@ -142,13 +188,13 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
                     }
                     return LlmStreamChunk.builder()
                             .id(streamId)
-                            .provider("openai")
+                            .provider(providerId())
                             .model(request.getModel())
                             .deltaContent(delta)
                             .finished(done)
                             .build();
                 })
-                .onErrorMap(ex -> mapException("openai", ex));
+                .onErrorMap(ex -> mapException(providerId(), ex));
     }
 
     // ── Embeddings ────────────────────────────────────────────
@@ -180,9 +226,9 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
             }
             log.debug("OpenAI [OK] embed vectors={} dims={}", vectors.size(),
                     vectors.isEmpty() ? 0 : vectors.get(0).length);
-            return new LlmEmbeddingResponse("openai", request.getModel(), vectors, LlmUsage.of(promptTokens, 0));
+            return new LlmEmbeddingResponse(providerId(), request.getModel(), vectors, LlmUsage.of(promptTokens, 0));
         } catch (Exception ex) {
-            throw mapException("openai", ex);
+            throw mapException(providerId(), ex);
         }
     }
 
@@ -211,9 +257,9 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
                             null))
                     .toList();
 
-            return new LlmImageResponse("openai", request.getModel(), images, java.time.Instant.now());
+            return new LlmImageResponse(providerId(), request.getModel(), images, java.time.Instant.now());
         } catch (Exception ex) {
-            throw mapException("openai", ex);
+            throw mapException(providerId(), ex);
         }
     }
 
@@ -237,11 +283,11 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
                     request.getAudioResource(), opts.build());
 
             var response = transcriptionModel.get().call(prompt);
-            return new LlmTranscriptionResponse("openai", request.getModel(), response.getResult().getOutput(), null,
+            return new LlmTranscriptionResponse(providerId(), request.getModel(), response.getResult().getOutput(), null,
                     null,
                     null);
         } catch (Exception ex) {
-            throw mapException("openai", ex);
+            throw mapException(providerId(), ex);
         }
     }
 
@@ -265,10 +311,10 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
             var response = speechModel.get().call(prompt);
             byte[] audioBytes = response.getResult().getOutput();
 
-            return new LlmTtsResponse("openai", request.getModel(), audioBytes,
+            return new LlmTtsResponse(providerId(), request.getModel(), audioBytes,
                     request.getResponseFormat() != null ? request.getResponseFormat() : "mp3");
         } catch (Exception ex) {
-            throw mapException("openai", ex);
+            throw mapException(providerId(), ex);
         }
     }
 
@@ -291,13 +337,13 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
             }
 
             return new LlmModerationResponse(
-                    "openai",
+                    providerId(),
                     request.getModel(),
                     flagged,
                     java.util.Collections.emptyMap(),
                     java.util.Collections.emptyMap());
         } catch (Exception ex) {
-            throw mapException("openai", ex);
+            throw mapException(providerId(), ex);
         }
     }
 
@@ -339,7 +385,7 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
             int c = u.getTotalTokens() != null ? u.getCompletionTokens().intValue() : 0;
             usage = LlmUsage.of(p, c);
         }
-        return new LlmChatResponse(UUID.randomUUID().toString(), "openai", req.getModel(),
+        return new LlmChatResponse(UUID.randomUUID().toString(), providerId(), req.getModel(),
                 List.of(new LlmChoice(0, LlmMessage.assistant(content), finishReason)),
                 usage, Instant.now());
     }

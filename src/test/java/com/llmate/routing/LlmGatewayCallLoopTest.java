@@ -185,6 +185,23 @@ class LlmGatewayCallLoopTest {
     // ── fallbacks, blocking ───────────────────────────────
 
     @Test
+    void fallbackOverridesApplyOnlyToTheFallbackHop() {
+        FakeAdapter openai = new FakeAdapter("openai").thenFail(err.server());
+        FakeAdapter ollama = new FakeAdapter("ollama").thenOk("from ollama");
+        Rig r = rig(openai, ollama);
+        r.props.getRouting().getFallbackChains().put("*", List.of("ollama/llama3.2"));
+        var o = new com.llmate.config.LlmateProperties.FallbackOverride();
+        o.setTemperature(0.0);
+        o.setMaxTokens(100);
+        r.props.getRouting().getFallbackOverrides().put("ollama/llama3.2", o);
+        r = r.build(openai, ollama);
+        r.gateway.chat(request("openai", "gpt-4o"));
+        assertThat(openai.calls.get(0).getTemperature()).isEqualTo(0.7);
+        assertThat(ollama.calls.get(0).getTemperature()).isEqualTo(0.0);
+        assertThat(ollama.calls.get(0).getMaxTokens()).isEqualTo(100);
+    }
+
+    @Test
     void blockingChatFailsOverAfterRetriesAreSpent() {
         FakeAdapter openai = new FakeAdapter("openai").thenFail(err.server());
         FakeAdapter ollama = new FakeAdapter("ollama").thenOk("from ollama");

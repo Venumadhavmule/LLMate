@@ -11,6 +11,10 @@ import org.springframework.stereotype.Component;
 
 import com.llmate.exception.LlmFailureKind;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.List;
@@ -55,11 +59,28 @@ public class LlmRouter {
     private final ProviderRegistry registry;
     private final LlmateProperties props;
     private final FallbackChains fallbackChains;
+    private final DeploymentRegistry deployments;
+    /** Tells whether a {@code provider/model} key is cooling down (set by the gateway; none by default). */
+    private volatile java.util.function.Predicate<String> coolingDown = k -> false;
 
     public LlmRouter(ProviderRegistry registry, LlmateProperties props) {
+        this(registry, props, DeploymentRegistry.empty());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public LlmRouter(ProviderRegistry registry, LlmateProperties props, DeploymentRegistry deployments) {
         this.registry = registry;
         this.props = props;
         this.fallbackChains = new FallbackChains(props);
+        this.deployments = deployments;
+    }
+
+    public DeploymentRegistry deployments() {
+        return deployments;
+    }
+
+    public void setCoolingDownCheck(java.util.function.Predicate<String> check) {
+        this.coolingDown = check == null ? k -> false : check;
     }
 
     /** Logs malformed chain entries at startup; with {@code strict-resolution=true} refuses to start. */
@@ -77,15 +98,161 @@ public class LlmRouter {
     }
 
     public ProviderResolution resolve(LlmChatRequest request) {
+        SelectionStrategy override = requestStrategy(request);
+        Set<String> tags = effectiveTags(request);
+        Map<String, Double> weights = requestWeights(request);
+        String session = sessionId(request);
+        if (session != null && deployments.affinityEnabled() && request.getProvider() == null
+                && deployments.isGroup(request.getModel())) {
+            Optional<ProviderResolution> pinned = deployments.pinned(request.getModel(), session, coolingDown, tags);
+            ProviderResolution r = pinned.isPresent() ? pinned.get()
+                    : deployments.pick(request.getModel(), coolingDown, override, tags, weights).orElseThrow();
+            deployments.pin(request.getModel(), session, r);
+            return r;
+        }
+        if ((override != null || !tags.isEmpty() || !weights.isEmpty()) && request.getProvider() == null && deployments.isGroup(request.getModel())) {
+            return deployments.pick(request.getModel(), coolingDown, override, tags, weights).orElseThrow();
+        }
         return resolve(request.getProvider(), request.getModel());
     }
 
+    /** {@code providerOptions.session_id}, or null. */
+    public static String sessionId(LlmChatRequest request) {
+        Object v = request.getProviderOptions() == null ? null : request.getProviderOptions().get("session_id");
+        return v == null || v.toString().isBlank() ? null : v.toString().trim();
+    }
+
+    /** After a call: pins the session to the deployment that served it (re-pin on failover). */
+    public void rePin(LlmChatRequest request, ProviderResolution served) {
+        String session = sessionId(request);
+        if (session != null && served != null && served.group() != null && request.getProvider() == null) {
+            deployments.pin(served.group(), session, served);
+        }
+    }
+
+    /** Request tags, else the configured default tags (lower case). */
+    public Set<String> effectiveTags(LlmChatRequest request) {
+        return withDefaultTags(requestTags(request));
+    }
+
+    /** Tags given as a plain list (non-chat endpoints), normalised, else the configured default tags. */
+    public Set<String> effectiveTags(Collection<String> given) {
+        Set<String> t = new HashSet<>();
+        if (given != null) {
+            for (String g : given) {
+                if (g != null && !g.isBlank()) {
+                    t.add(g.trim().toLowerCase(Locale.ROOT));
+                }
+            }
+        }
+        return withDefaultTags(t);
+    }
+
+    private Set<String> withDefaultTags(Set<String> tags) {
+        if (tags.isEmpty()) {
+            for (String t : props.getRouting().getDefaultTags()) {
+                if (t != null && !t.isBlank()) {
+                    tags = new HashSet<>(tags);
+                    tags.add(t.trim().toLowerCase(Locale.ROOT));
+                }
+            }
+        }
+        return tags;
+    }
+
+    /** Per-request {@code providerOptions.router_weights}: deployment id to weight (>= 0); bad entries are 400. */
+    static Map<String, Double> requestWeights(LlmChatRequest request) {
+        Object v = request.getProviderOptions() == null ? null : request.getProviderOptions().get("router_weights");
+        if (v == null) {
+            return Map.of();
+        }
+        if (!(v instanceof Map<?, ?> m)) {
+            throw new com.llmate.exception.LlmException(com.llmate.exception.LlmErrorCode.LLM_BAD_REQUEST,
+                    "providerOptions.router_weights must be a map of deployment id to weight");
+        }
+        Map<String, Double> out = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> e : m.entrySet()) {
+            try {
+                double w = Double.parseDouble(String.valueOf(e.getValue()));
+                if (w < 0 || Double.isNaN(w)) {
+                    throw new NumberFormatException();
+                }
+                out.put(String.valueOf(e.getKey()).toLowerCase(Locale.ROOT), w);
+            } catch (NumberFormatException ex) {
+                throw new com.llmate.exception.LlmException(com.llmate.exception.LlmErrorCode.LLM_BAD_REQUEST,
+                        "providerOptions.router_weights['" + e.getKey() + "'] must be a number >= 0");
+            }
+        }
+        return out;
+    }
+
+    /** Per-request {@code providerOptions.tags} (a list or a comma-separated string), lower case; empty when absent. */
+    static Set<String> requestTags(LlmChatRequest request) {
+        Object v = request.getProviderOptions() == null ? null : request.getProviderOptions().get("tags");
+        if (v == null) {
+            return Set.of();
+        }
+        Collection<?> items = v instanceof Collection<?> c ? c : Arrays.asList(v.toString().split(","));
+        Set<String> out = new HashSet<>();
+        for (Object o : items) {
+            if (o != null && !o.toString().isBlank()) {
+                out.add(o.toString().trim().toLowerCase(Locale.ROOT));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Per-request {@code providerOptions.routing_strategy} (LiteLLM per-request strategy), or null. Applies to the
+     * primary pick of a model group only; fallback targets use their group's own strategy. Unknown name: 400.
+     */
+    static SelectionStrategy requestStrategy(LlmChatRequest request) {
+        Object v = request.getProviderOptions() == null ? null : request.getProviderOptions().get("routing_strategy");
+        if (v == null || v.toString().isBlank()) {
+            return null;
+        }
+        try {
+            return SelectionStrategy.parse(v.toString());
+        } catch (IllegalStateException e) {
+            throw new com.llmate.exception.LlmException(com.llmate.exception.LlmErrorCode.LLM_BAD_REQUEST,
+                    "providerOptions.routing_strategy: unknown '" + v
+                            + "', supported: simple-shuffle, least-busy, latency-based-routing, usage-based-routing");
+        }
+    }
+
     /** Resolution on the (provider, model) pair alone: shared by chat and the non-chat endpoints. */
+    /** As {@link #resolve(String, String)}; a model group named without provider is picked among {@code tags}. */
+    public ProviderResolution resolve(String requestedProvider, String requestedModel, Set<String> tags) {
+        if (tags != null && !tags.isEmpty() && (requestedProvider == null || requestedProvider.isBlank())
+                && requestedModel != null && deployments.isGroup(requestedModel)) {
+            return deployments.pick(requestedModel, coolingDown, null, tags, Map.of()).orElseThrow();
+        }
+        return resolve(requestedProvider, requestedModel);
+    }
+
     public ProviderResolution resolve(String requestedProvider, String requestedModel) {
         String provider = requestedProvider == null || requestedProvider.isBlank() ? null
                 : requestedProvider.trim().toLowerCase(Locale.ROOT);
         String model = requestedModel == null || requestedModel.isBlank() ? null : requestedModel;
         LlmateProperties.RoutingConfig routing = props.getRouting();
+
+        // ── Step -1: a model group of llmate.model-list (checked first: a group name always wins) ──
+        if (provider == null && model != null) {
+            Optional<ProviderResolution> g = deployments.pick(model, coolingDown);
+            if (g.isPresent()) {
+                log.debug("Router [group]: '{}' → {}", requestedModel, g.get().describe());
+                return g.get();
+            }
+        }
+
+        // ── Step -1b: a bare deployment id addresses that exact deployment (LiteLLM specific_deployment) ──
+        if (provider == null && model != null) {
+            Optional<ProviderResolution> d = deployments.byId(model);
+            if (d.isPresent()) {
+                log.debug("Router [deployment id]: '{}' → {}", requestedModel, d.get().describe());
+                return d.get();
+            }
+        }
 
         // ── Step 0: a redundant "provider/" prefix on the model is dropped when provider is explicit ──
         if (provider != null && model != null && model.toLowerCase(Locale.ROOT).startsWith(provider + "/")) {
@@ -181,10 +348,19 @@ public class LlmRouter {
      * for an unknown alias or a provider that is not registered. Does not probe availability.
      */
     public Optional<ProviderResolution> resolveTarget(String entry) {
+        return resolveTarget(entry, Set.of());
+    }
+
+    /** As above; a model-group entry is picked among the deployments matching {@code tags} (empty: no filter). */
+    public Optional<ProviderResolution> resolveTarget(String entry, Set<String> tags) {
         if (entry == null || entry.isBlank()) {
             return Optional.empty();
         }
         String target = entry.trim();
+        Optional<ProviderResolution> group = deployments.pick(target, coolingDown, null, tags == null ? Set.of() : tags, Map.of());
+        if (group.isPresent()) {
+            return group;
+        }
         if (!target.contains("/")) {
             String alias = findAlias(props.getRouting().getAliases(), target);
             if (alias != null) {

@@ -44,6 +44,72 @@ public class LlmateProperties {
     private final RoutingConfig routing = new RoutingConfig();
     private final ResilienceConfig resilience = new ResilienceConfig();
     private final TestingConfig testing = new TestingConfig();
+    private List<ModelEntry> modelList = new ArrayList<>();
+
+    public List<ModelEntry> getModelList() {
+        return modelList;
+    }
+
+    public void setModelList(List<ModelEntry> v) {
+        this.modelList = v == null ? new ArrayList<>() : v;
+    }
+
+    /**
+     * One deployment of a model group ({@code llmate.model-list[n]}, LiteLLM {@code model_list}). Several entries
+     * with the same {@code name} form a group the router balances (weighted random) and fails over across.
+     */
+    public static class ModelEntry {
+        private String name;
+        private String id;
+        private String provider = "openai-compatible";
+        private String model;
+        private String apiKey;
+        private String baseUrl;
+        /** Pick weight; unset: {@code rpm}, else {@code tpm}, else 1 (LiteLLM simple-shuffle). */
+        private Double weight;
+        /** Priority tier (lower first, LiteLLM {@code order}); a tier is used only while an earlier one has no usable deployment. */
+        private int order = 1;
+        /** Soft cap on in-flight requests of this deployment (0 = unlimited); a saturated one is skipped while others are free. */
+        private int maxParallelRequests = 0;
+        /** Soft per-minute request / token caps (0 = unlimited), counted in this process. */
+        private int rpm = 0;
+        private int tpm = 0;
+        /** Cooldown length after a failure of this deployment (LiteLLM {@code cooldown_time}); null = Retry-After, else the router default. */
+        private java.time.Duration cooldownTime;
+        /** Tags for request tag routing (LiteLLM {@code tags}); the tag {@code default} marks the catch-all deployments. */
+        private java.util.Set<String> tags = new java.util.LinkedHashSet<>();
+
+        public java.util.Set<String> getTags() { return tags; }
+        public void setTags(java.util.Set<String> v) { this.tags = v == null ? new java.util.LinkedHashSet<>() : v; }
+        public String getName() { return name; }
+        public void setName(String v) { this.name = v; }
+        public String getId() { return id; }
+        public void setId(String v) { this.id = v; }
+        public String getProvider() { return provider; }
+        public void setProvider(String v) { this.provider = v; }
+        public String getModel() { return model; }
+        public void setModel(String v) { this.model = v; }
+        public String getApiKey() { return apiKey; }
+        public void setApiKey(String v) { this.apiKey = v; }
+        public String getBaseUrl() { return baseUrl; }
+        public void setBaseUrl(String v) { this.baseUrl = v; }
+        public Double getWeight() { return weight; }
+        public void setWeight(Double v) { this.weight = v; }
+        public int getOrder() { return order; }
+        public void setOrder(int v) { this.order = v; }
+        public int getRpm() { return rpm; }
+        public void setRpm(int v) { this.rpm = v; }
+        public int getTpm() { return tpm; }
+        public void setTpm(int v) { this.tpm = v; }
+        /** Blended price per million tokens (any currency unit); used by the {@code cost-based-routing} strategy. */
+        private Double costPerMillionTokens;
+        public Double getCostPerMillionTokens() { return costPerMillionTokens; }
+        public void setCostPerMillionTokens(Double v) { this.costPerMillionTokens = v; }
+        public java.time.Duration getCooldownTime() { return cooldownTime; }
+        public void setCooldownTime(java.time.Duration v) { this.cooldownTime = v; }
+        public int getMaxParallelRequests() { return maxParallelRequests; }
+        public void setMaxParallelRequests(int v) { this.maxParallelRequests = v; }
+    }
 
     public ProvidersConfig getProviders() {
         return providers;
@@ -99,6 +165,15 @@ public class LlmateProperties {
     }
 
     // ── Routing ───────────────────────────────────────────────
+
+    public static class FallbackOverride {
+        private Double temperature;
+        private Integer maxTokens;
+        public Double getTemperature() { return temperature; }
+        public void setTemperature(Double v) { this.temperature = v; }
+        public Integer getMaxTokens() { return maxTokens; }
+        public void setMaxTokens(Integer v) { this.maxTokens = v; }
+    }
 
     public static class RoutingConfig {
         /** Provider to use when no other routing matches. */
@@ -173,6 +248,58 @@ public class LlmateProperties {
          */
         private boolean strictResolution = false;
 
+        /**
+         * Hard deployment limits: a deployment at its max-parallel-requests / rpm / tpm is refused with a
+         * rate-limit error (so the fallback chain can take over) instead of being called when no sibling is free.
+         * Blocking chat only. Default off: the limits stay soft.
+         */
+        private boolean hardLimits = false;
+        public boolean isHardLimits() { return hardLimits; }
+        public void setHardLimits(boolean v) { this.hardLimits = v; }
+
+        /** Deployment selection inside a model group: simple-shuffle (default), least-busy, latency-based-routing. */
+        private String strategy = "simple-shuffle";
+
+        /**
+         * When true, an invalid {@code llmate.model-list} entry is skipped with a WARN instead of stopping startup
+         * (LiteLLM {@code ignore_invalid_deployments}). Default ids count only the entries that got that far.
+         */
+        private boolean ignoreInvalidDeployments = false;
+
+        /**
+         * Per-target request overrides for fallback hops (LiteLLM dict fallback targets such as
+         * {@code {"model": "x", "temperature": 0}}). Key = {@code provider/model} or deployment {@code id/model} of
+         * the target as shown in {@code x-llmate-attempted}; used only when that target is reached as a fallback.
+         */
+        private Map<String, FallbackOverride> fallbackOverrides = new HashMap<>();
+        public Map<String, FallbackOverride> getFallbackOverrides() { return fallbackOverrides; }
+        public void setFallbackOverrides(Map<String, FallbackOverride> v) { this.fallbackOverrides = v == null ? new HashMap<>() : v; }
+
+        /**
+         * Session affinity (LiteLLM session pin): a chat request with {@code providerOptions.session_id} keeps
+         * going to the deployment of its model group that served the previous request, for {@code affinity-ttl},
+         * unless that deployment is cooling down or no longer matches the tags; after a failover the session is
+         * re-pinned on the deployment that served.
+         */
+        private boolean affinityEnabled = false;
+        private java.time.Duration affinityTtl = java.time.Duration.ofHours(1);
+        public boolean isAffinityEnabled() { return affinityEnabled; }
+        public void setAffinityEnabled(boolean v) { this.affinityEnabled = v; }
+        public java.time.Duration getAffinityTtl() { return affinityTtl; }
+        public void setAffinityTtl(java.time.Duration v) { this.affinityTtl = v; }
+
+        /** Tags applied to chat requests that carry no {@code providerOptions.tags} (LiteLLM default tags). */
+        private java.util.List<String> defaultTags = new java.util.ArrayList<>();
+        public java.util.List<String> getDefaultTags() { return defaultTags; }
+        public void setDefaultTags(java.util.List<String> v) { this.defaultTags = v == null ? new java.util.ArrayList<>() : v; }
+        public boolean isIgnoreInvalidDeployments() { return ignoreInvalidDeployments; }
+        public void setIgnoreInvalidDeployments(boolean v) { this.ignoreInvalidDeployments = v; }
+
+        /** Per-group override of {@link #strategy} (LiteLLM routing-group scope), keyed by group name. */
+        private Map<String, String> groupStrategy = new java.util.LinkedHashMap<>();
+        public Map<String, String> getGroupStrategy() { return groupStrategy; }
+        public void setGroupStrategy(Map<String, String> v) { this.groupStrategy = v; }
+
         public Map<String, List<String>> getFallbackChains() { return fallbackChains; }
         public void setFallbackChains(Map<String, List<String>> v) { this.fallbackChains = v; }
         public Map<String, List<String>> getContextWindowFallbacks() { return contextWindowFallbacks; }
@@ -197,6 +324,8 @@ public class LlmateProperties {
         public void setProviderDefaultModels(Map<String, String> v) { this.providerDefaultModels = v; }
         public boolean isAutoDetectProvider() { return autoDetectProvider; }
         public void setAutoDetectProvider(boolean v) { this.autoDetectProvider = v; }
+        public String getStrategy() { return strategy; }
+        public void setStrategy(String v) { this.strategy = v; }
         public boolean isStrictResolution() { return strictResolution; }
         public void setStrictResolution(boolean v) { this.strictResolution = v; }
 
@@ -255,6 +384,10 @@ public class LlmateProperties {
         public void setFailureRatio(double v) { this.failureRatio = v; }
         public int getRatioMinRequests() { return ratioMinRequests; }
         public void setRatioMinRequests(int v) { this.ratioMinRequests = v; }
+        /** A group's only deployment cools down only past this many requests/minute, all failed (LiteLLM 1000). */
+        private int soloBusyRequests = 1000;
+        public int getSoloBusyRequests() { return soloBusyRequests; }
+        public void setSoloBusyRequests(int v) { this.soloBusyRequests = v; }
         public Map<String, Integer> getPerErrorAllowedFails() { return perErrorAllowedFails; }
         public void setPerErrorAllowedFails(Map<String, Integer> v) { this.perErrorAllowedFails = v; }
         public boolean isEnabled() { return enabled; }

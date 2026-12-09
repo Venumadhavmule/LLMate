@@ -33,9 +33,13 @@ public final class Cooldowns {
     private final Map<String, Integer> perErrorAllowedFails;
     private final double failureRatio;
     private final int ratioMinRequests;
+    private final int soloBusyRequests;
+    private final java.util.Set<String> solo = ConcurrentHashMap.newKeySet();
     private long lastSweep;
     private volatile LongSupplier clockMillis = System::currentTimeMillis;
 
+    /** Per-key cooldown length (deployment {@code cooldown-time}); wins over Retry-After and the default. */
+    private final Map<String, Duration> keyTime = new ConcurrentHashMap<>();
     private final Map<String, Deque<Long>> failures = new ConcurrentHashMap<>();
     private final Map<String, Long> until = new ConcurrentHashMap<>();
     /** Per key: {minuteStart, requests, failures}; not cleared by a success (LiteLLM per-minute counters). */
@@ -49,6 +53,7 @@ public final class Cooldowns {
         this.maxTime = c.getMaxTime();
         this.failureRatio = c.getFailureRatio();
         this.ratioMinRequests = Math.max(1, c.getRatioMinRequests());
+        this.soloBusyRequests = Math.max(1, c.getSoloBusyRequests());
         this.perErrorAllowedFails = Map.copyOf(c.getPerErrorAllowedFails());
     }
 
@@ -78,6 +83,17 @@ public final class Cooldowns {
     /** Number of tracked keys (failure windows + active cooldowns); tests and diagnostics. */
     int trackedKeys() {
         return failures.size() + until.size(); // minute counters are swept after 60 s
+    }
+
+    public void setKeyCooldown(String key, Duration d) {
+        if (d != null) {
+            keyTime.put(key, d);
+        }
+    }
+
+    /** Marks the only deployment of its group: it cools down only when busy and everything failed. */
+    public void markSolo(String key) {
+        solo.add(key);
     }
 
     public boolean enabled() {
@@ -155,10 +171,17 @@ public final class Cooldowns {
             q.addLast(now);
             count = q.size();
         }
-        if (immediate || count > allowed || ratioTripped) {
-            Duration d = failure.retryAfter() != null ? failure.retryAfter() : time;
-            if (d.compareTo(maxTime) > 0) {
-                d = maxTime;
+        boolean trip = immediate || count > allowed || ratioTripped;
+        if (trip && solo.contains(key) && !(rf[0] >= soloBusyRequests && rf[1] == rf[0])) {
+            return; // LiteLLM: a lone deployment is never cooled unless busy and failing every request
+        }
+        if (trip) {
+            Duration d = keyTime.get(key);
+            if (d == null) {
+                d = failure.retryAfter() != null ? failure.retryAfter() : time;
+                if (d.compareTo(maxTime) > 0) {
+                    d = maxTime;
+                }
             }
             until.put(key, now + d.toMillis());
         }

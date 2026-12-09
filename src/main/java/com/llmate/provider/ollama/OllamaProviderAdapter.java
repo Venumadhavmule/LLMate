@@ -66,10 +66,41 @@ public class OllamaProviderAdapter implements LlmProviderAdapter {
     private final OllamaEmbeddingModel embeddingModel;
     private final String baseUrl;
 
+    private final String id;
+
+    /** One deployment of a model group: own Ollama server (base URL); no API key. */
+    public OllamaProviderAdapter(com.llmate.routing.Deployment d) {
+        this.id = d.id();
+        this.baseUrl = d.baseUrl();
+        org.springframework.ai.ollama.api.OllamaApi api = org.springframework.ai.ollama.api.OllamaApi.builder()
+                .baseUrl(d.baseUrl()).build();
+        this.chatModel = OllamaChatModel.builder().ollamaApi(api)
+                .options(org.springframework.ai.ollama.api.OllamaChatOptions.builder().model(d.model()).build())
+                .build();
+        this.embeddingModel = OllamaEmbeddingModel.builder().ollamaApi(api).build();
+        log.info("LLMate >> Ollama deployment {} ready -> {}", id, baseUrl);
+    }
+
+    /** Factory for provider type {@code ollama}. */
+    @org.springframework.stereotype.Component
+    public static class Factory implements com.llmate.provider.ProviderClientFactory {
+        @Override
+        public String providerType() {
+            return "ollama";
+        }
+
+        @Override
+        public LlmProviderAdapter create(com.llmate.routing.Deployment deployment) {
+            return new OllamaProviderAdapter(deployment);
+        }
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
     public OllamaProviderAdapter(
             OllamaChatModel chatModel,
             OllamaEmbeddingModel embeddingModel,
             @Value("${spring.ai.ollama.base-url:http://localhost:11434}") String baseUrl) {
+        this.id = "ollama";
         this.chatModel = chatModel;
         this.embeddingModel = embeddingModel;
         this.baseUrl = baseUrl;
@@ -78,7 +109,7 @@ public class OllamaProviderAdapter implements LlmProviderAdapter {
 
     @Override
     public String providerId() {
-        return "ollama";
+        return id;
     }
 
     @Override
@@ -101,7 +132,7 @@ public class OllamaProviderAdapter implements LlmProviderAdapter {
             return mapResponse(request, response);
         } catch (Exception ex) {
             log.error("Ollama chat error: {}", ex.getMessage());
-            throw ProviderErrorClassifier.classify("ollama", ex);
+            throw ProviderErrorClassifier.classify(providerId(), ex);
         }
     }
 
@@ -125,13 +156,13 @@ public class OllamaProviderAdapter implements LlmProviderAdapter {
                     }
                     return LlmStreamChunk.builder()
                             .id(streamId)
-                            .provider("ollama")
+                            .provider(providerId())
                             .model(request.getModel())
                             .deltaContent(delta)
                             .finished(done)
                             .build();
                 })
-                .onErrorMap(ex -> new LlmProviderException("ollama", ex.getMessage(), ex));
+                .onErrorMap(ex -> new LlmProviderException(providerId(), ex.getMessage(), ex));
     }
 
     // ── Embeddings ────────────────────────────────────────────
@@ -155,10 +186,10 @@ public class OllamaProviderAdapter implements LlmProviderAdapter {
                     }).toList();
 
             log.debug("Ollama [OK] embed vectors={}", vectors.size());
-            return new LlmEmbeddingResponse("ollama", model, vectors, LlmUsage.empty());
+            return new LlmEmbeddingResponse(providerId(), model, vectors, LlmUsage.empty());
         } catch (Exception ex) {
             log.warn("Ollama embed failed (is ollama running? pull the model first: ollama pull {})", model);
-            throw ProviderErrorClassifier.classify("ollama", ex);
+            throw ProviderErrorClassifier.classify(providerId(), ex);
         }
     }
 
@@ -214,7 +245,7 @@ public class OllamaProviderAdapter implements LlmProviderAdapter {
             int c = u.getCompletionTokens() != null ? u.getCompletionTokens().intValue() : 0;
             usage = LlmUsage.of(p, c);
         }
-        return new LlmChatResponse(UUID.randomUUID().toString(), "ollama", req.getModel(),
+        return new LlmChatResponse(UUID.randomUUID().toString(), providerId(), req.getModel(),
                 List.of(new LlmChoice(0, LlmMessage.assistant(content), finishReason)),
                 usage, Instant.now());
     }

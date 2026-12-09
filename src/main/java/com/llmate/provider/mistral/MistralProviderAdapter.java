@@ -50,15 +50,44 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
 
   private final MistralAiChatModel chatModel;
 
+  private final String id;
+
+  /** One deployment of a model group: own key / base URL (chat and streaming only). */
+  public MistralProviderAdapter(com.llmate.routing.Deployment d) {
+    this.id = d.id();
+    org.springframework.ai.mistralai.api.MistralAiApi api = org.springframework.ai.mistralai.api.MistralAiApi
+        .builder().baseUrl(d.baseUrl()).apiKey(d.apiKey()).build();
+    this.chatModel = MistralAiChatModel.builder().mistralAiApi(api)
+        .options(MistralAiChatOptions.builder().model(d.model()).build())
+        .build();
+    log.info("LLMate >> Mistral AI deployment {} ready -> {}", id, d.baseUrl());
+  }
+
+  /** Factory for provider type {@code mistral}. */
+  @Component
+  public static class Factory implements com.llmate.provider.ProviderClientFactory {
+    @Override
+    public String providerType() {
+      return "mistral";
+    }
+
+    @Override
+    public LlmProviderAdapter create(com.llmate.routing.Deployment deployment) {
+      return new MistralProviderAdapter(deployment);
+    }
+  }
+
+  @org.springframework.beans.factory.annotation.Autowired
   public MistralProviderAdapter(
       MistralAiChatModel chatModel) {
+    this.id = "mistral";
     this.chatModel = chatModel;
     log.info("LLMate >> Mistral AI provider ready");
   }
 
   @Override
   public String providerId() {
-    return "mistral";
+    return id;
   }
 
   @Override
@@ -109,7 +138,7 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
           }
           return LlmStreamChunk.builder()
                   .id(streamId)
-                  .provider("mistral")
+                  .provider(providerId())
                   .model(request.getModel())
                   .deltaContent(delta)
                   .finished(done)
@@ -152,7 +181,7 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
       int c = u.getCompletionTokens() != null ? u.getCompletionTokens().intValue() : 0;
       usage = LlmUsage.of(p, c);
     }
-    return new LlmChatResponse(UUID.randomUUID().toString(), "mistral", req.getModel(),
+    return new LlmChatResponse(UUID.randomUUID().toString(), providerId(), req.getModel(),
         List.of(new LlmChoice(0, LlmMessage.assistant(content), finishReason)),
         usage, Instant.now());
   }
@@ -164,6 +193,6 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
   }
 
   private LlmException mapException(Throwable ex) {
-    return ProviderErrorClassifier.classify("mistral", ex);
+    return ProviderErrorClassifier.classify(providerId(), ex);
   }
 }

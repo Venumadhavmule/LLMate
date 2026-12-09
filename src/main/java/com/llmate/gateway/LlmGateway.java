@@ -2,6 +2,7 @@ package com.llmate.gateway;
 
 import com.llmate.filter.LlmRequestFilter;
 import com.llmate.exception.LlmException;
+import com.llmate.exception.LlmRateLimitException;
 import com.llmate.exception.LlmFailureKind;
 import com.llmate.routing.ContextWindowCheck;
 import com.llmate.routing.Cooldowns;
@@ -149,6 +150,14 @@ public class LlmGateway {
         this.sleeper = sleeper;
         this.random = random;
         this.cooldowns = new Cooldowns(props);
+        router.setCoolingDownCheck(cooldowns::isCoolingDown);
+        router.deployments().groups().forEach(g -> router.deployments().deployments(g)
+                .forEach(d -> {
+                    cooldowns.setKeyCooldown(d.id(), d.cooldownTime());
+                    if (router.deployments().deployments(g).size() == 1) {
+                        cooldowns.markSolo(d.id());
+                    }
+                }));
         this.contextWindow = new ContextWindowCheck(props.getRouting().getMaxInputTokens(),
                 props.getRouting().getContextWindowTolerance());
 
@@ -185,10 +194,11 @@ public class LlmGateway {
      * chain must still be tried rather than fail without a call).
      */
     private List<ProviderResolution> fallbackTargets(List<String> chain, Set<String> attempted,
-                                                     java.util.function.Predicate<ProviderResolution> extra) {
+                                                     java.util.function.Predicate<ProviderResolution> extra,
+                                                     Set<String> tags) {
         List<ProviderResolution> eligible = new java.util.ArrayList<>();
         for (String entry : chain) {
-            Optional<ProviderResolution> r = router.resolveTarget(entry);
+            Optional<ProviderResolution> r = router.resolveTarget(entry, tags);
             if (r.isPresent() && !attempted.contains(r.get().describe())
                     && (extra == null || extra.test(r.get()))) {
                 eligible.add(r.get());
@@ -200,6 +210,29 @@ public class LlmGateway {
             return eligible;
         }
         return healthy;
+    }
+
+    /**
+     * Where to go after {@code primary} failed with {@code kind}: first the other deployments of its model group
+     * (not for context-window / content-policy failures, which another deployment of the same model would repeat),
+     * then the fallback chain of the failure kind.
+     */
+    private List<ProviderResolution> failoverTargets(LlmFailureKind kind, List<String> keys, ProviderResolution primary,
+            Set<String> attempted, java.util.function.Predicate<ProviderResolution> extra,
+            Set<String> tags) {
+        List<ProviderResolution> out = new java.util.ArrayList<>();
+        if (kind != LlmFailureKind.CONTEXT_WINDOW_EXCEEDED && kind != LlmFailureKind.CONTENT_POLICY) {
+            List<ProviderResolution> sib = router.deployments().siblings(primary, tags).stream()
+                    .filter(r -> !attempted.contains(r.describe()) && (extra == null || extra.test(r))).toList();
+            List<ProviderResolution> healthy = sib.stream().filter(r -> !cooldowns.isCoolingDown(r.describe())).toList();
+            out.addAll(healthy.isEmpty() ? sib : healthy);
+        }
+        out.addAll(fallbackTargets(fallbackChains.chainFor(kind, keys), attempted, extra, tags));
+        return out;
+    }
+
+    public LlmRouter router() {
+        return router;
     }
 
     /** Failure memory (disabled unless {@code llmate.routing.cooldown.enabled}). */
@@ -236,7 +269,27 @@ public class LlmGateway {
      * own HTTP timeouts apply, as before.
      */
     private LlmChatResponse chatWithTimeout(ProviderResolution target, LlmChatRequest routed) {
-        return withTimeout(target.resolvedProvider(), timeoutOverride(routed), () -> target.adapter().chat(routed));
+        return measured(target, () -> withTimeout(target.resolvedProvider(), timeoutOverride(routed),
+                () -> target.adapter().chat(routed)));
+    }
+
+    /** Counts the call as in flight on its deployment and records its latency when it succeeds. */
+    private <T> T measured(ProviderResolution target, java.util.function.Supplier<T> call) {
+        var stats = router.deployments().stats();
+        String key = target.describe();
+        long t0 = System.nanoTime();
+        stats.begin(key);
+        long latency = -1;
+        try {
+            T r = call.get();
+            latency = (System.nanoTime() - t0) / 1_000_000;
+            if (r instanceof com.llmate.model.LlmChatResponse cr && cr.getUsage() != null) {
+                stats.addTokens(key, cr.getUsage().getTotalTokens());
+            }
+            return r;
+        } finally {
+            stats.end(key, latency);
+        }
     }
 
     /** Runs {@code call} bounded by {@code limit} (null = unbounded, runs inline). See {@link #chatWithTimeout}. */
@@ -380,7 +433,7 @@ public class LlmGateway {
             primaryError = ex;
             LlmFailureKind kind = ex.failureKind();
             ProviderResolution from = primary;
-            for (ProviderResolution next : fallbackTargets(fallbackChains.chainFor(kind, keys), st.attempted, null)) {
+            for (ProviderResolution next : failoverTargets(kind, keys, primary, st.attempted, null, router.effectiveTags(st.processed))) {
                 if (st.fallbackDepth >= fallbackChains.maxFallbacks()) {
                     break;
                 }
@@ -399,6 +452,9 @@ public class LlmGateway {
             }
         }
 
+        if (response != null) {
+            router.rePin(st.processed, served);
+        }
         logDecision(st, primary, response == null ? null : served, primaryError);
         if (response == null) {
             long duration = System.currentTimeMillis() - start;
@@ -420,12 +476,42 @@ public class LlmGateway {
         return result;
     }
 
+    /** Hard limits: refuse a saturated deployment before calling it (no retry, no cooldown; the chain moves on). */
+    private void checkHardLimit(ProviderResolution target) {
+        if (props.getRouting().isHardLimits() && router.deployments().limitReached(target.describe())) {
+            throw new LlmRateLimitException("Deployment " + target.describe() + " is at its configured limit");
+        }
+    }
+
+    /**
+     * {@code llmate.routing.fallback-overrides}: when {@code target} is not the first target tried, its configured
+     * temperature / max tokens replace the request's (LiteLLM dict fallback targets).
+     */
+    private LlmChatRequest applyFallbackOverride(CallState st, ProviderResolution target, LlmChatRequest routed) {
+        var overrides = props.getRouting().getFallbackOverrides();
+        if (overrides.isEmpty() || st.attempted.isEmpty() || st.attempted.iterator().next().equals(target.describe())) {
+            return routed;
+        }
+        var o = overrides.get(target.describe());
+        if (o == null) {
+            return routed;
+        }
+        if (o.getTemperature() != null) {
+            routed.setTemperature(o.getTemperature());
+        }
+        if (o.getMaxTokens() != null) {
+            routed.setMaxTokens(o.getMaxTokens());
+        }
+        return routed;
+    }
+
     /** One target: attempt, and retry according to the policy. Throws the final typed failure. */
     private LlmChatResponse callWithRetries(CallState st, ProviderResolution target) {
         st.attempted.add(target.describe());
-        LlmChatRequest routed = st.processed.withProviderAndModel(target.resolvedProvider(),
-                target.resolvedModel());
+        LlmChatRequest routed = applyFallbackOverride(st, target, st.processed.withProviderAndModel(
+                target.resolvedProvider(), target.resolvedModel()));
         contextWindow.check(routed, target.resolvedProvider(), target.resolvedModel());
+        checkHardLimit(target);
         int retriesDone = 0;
         while (true) {
             int attemptNo = st.attempts.getAndIncrement();
@@ -501,6 +587,9 @@ public class LlmGateway {
     /** DEBUG decision line for a streaming call (same format as the blocking one). */
     private void logStreamDecision(CallState st, ProviderResolution primary, ProviderResolution served,
                                    LlmException error) {
+        if (error == null) {
+            router.rePin(st.processed, served);
+        }
         logDecision(st, primary, served, error);
     }
 
@@ -529,8 +618,8 @@ public class LlmGateway {
                     base = base.withProviderAndModel(base.getProvider(), base.getModel());
                     base.setMessages(msgs);
                 }
-                LlmChatRequest routed = base.withProviderAndModel(target.resolvedProvider(),
-                        target.resolvedModel());
+                LlmChatRequest routed = applyFallbackOverride(st, target, base.withProviderAndModel(
+                        target.resolvedProvider(), target.resolvedModel()));
                 contextWindow.check(routed, target.resolvedProvider(), target.resolvedModel());
                 int attemptNo = st.attempts.getAndIncrement();
                 if (props.getTesting().isMocksEnabled()) {
@@ -550,6 +639,17 @@ public class LlmGateway {
                                     e -> new com.llmate.exception.LlmProviderException(target.resolvedProvider(),
                                             "No stream chunk after " + firstChunkLimit.toMillis() + " ms", 408));
                 }
+                var stats = router.deployments().stats();
+                String statKey = target.describe();
+                long t0 = System.nanoTime();
+                long[] firstChunkMs = { -1 };
+                upstream = upstream.doOnSubscribe(x -> stats.begin(statKey))
+                        .doOnNext(c -> {
+                            if (firstChunkMs[0] < 0) {
+                                firstChunkMs[0] = (System.nanoTime() - t0) / 1_000_000;
+                            }
+                        })
+                        .doFinally(sig -> stats.end(statKey, firstChunkMs[0]));
                 return upstream.doOnComplete(() -> cooldowns.onSuccess(target.describe())).doOnNext(chunk -> {
                     String d = chunk.getDeltaContent();
                     if (d != null && !d.isEmpty()) {
@@ -589,8 +689,8 @@ public class LlmGateway {
             } else {
                 firstError.addSuppressed(failure);
             }
-            for (ProviderResolution nx : fallbackTargets(fallbackChains.chainFor(firstError.failureKind(), st.keys),
-                    st.attempted, null)) {
+            for (ProviderResolution nx : failoverTargets(firstError.failureKind(), st.keys, target,
+                    st.attempted, null, router.effectiveTags(st.processed))) {
                 if (st.fallbackDepth >= fallbackChains.maxFallbacks()) {
                     break;
                 }
@@ -616,13 +716,13 @@ public class LlmGateway {
      * that provider (model stays as requested). A model (with or without provider): full router
      * resolution (aliases, provider/model, default chain).
      */
-    private ProviderResolution resolveOp(String provider, String model, LlmCapability cap) {
+    private ProviderResolution resolveOp(String provider, String model, LlmCapability cap, Set<String> tags) {
         boolean noModel = model == null || model.isBlank();
         if (noModel) {
             LlmProviderAdapter a = resolveByProvider(provider, cap);
             return new ProviderResolution(a, a.providerId(), null);
         }
-        ProviderResolution r = router.resolve(provider, model);
+        ProviderResolution r = router.resolve(provider, model, tags);
         if (!r.adapter().supports(cap)) {
             throw new UnsupportedOperationException(
                     "Provider '" + r.resolvedProvider() + "' does not support " + cap);
@@ -654,9 +754,15 @@ public class LlmGateway {
     /** As above with a per-request timeout in seconds ({@code null} = adapter's own timeouts). */
     <R> OpResult<R> callOpMeta(LlmCapability cap, String provider, String model, Integer numRetries, Double timeout,
                                java.util.function.Function<ProviderResolution, R> invoke) {
+        return callOpMeta(cap, provider, model, numRetries, timeout, Set.of(), invoke);
+    }
+
+    /** As above with routing tags (empty: configured default tags only) restricting the pick of a model group. */
+    <R> OpResult<R> callOpMeta(LlmCapability cap, String provider, String model, Integer numRetries, Double timeout,
+                               Set<String> tags, java.util.function.Function<ProviderResolution, R> invoke) {
         Duration limit = secondsToDuration(timeout);
         Integer override = numRetries == null ? null : Math.max(0, numRetries);
-        ProviderResolution primary = resolveOp(provider, model, cap);
+        ProviderResolution primary = resolveOp(provider, model, cap, router.effectiveTags(tags));
         List<String> keys = new ArrayList<>();
         if (model != null && !model.isBlank()) {
             keys.add(model);
@@ -676,8 +782,8 @@ public class LlmGateway {
             return new OpResult<>(v, primary.describe(), 0, retries[0], List.copyOf(attempted));
         } catch (LlmException first) {
             ProviderResolution from = primary;
-            for (ProviderResolution next : fallbackTargets(fallbackChains.chainFor(first.failureKind(), keys),
-                    attempted, r -> r.adapter().supports(cap))) {
+            for (ProviderResolution next : failoverTargets(first.failureKind(), keys, primary,
+                    attempted, r -> r.adapter().supports(cap), router.effectiveTags(tags))) {
                 if (fallbackDepth >= fallbackChains.maxFallbacks()) {
                     break;
                 }
@@ -703,10 +809,11 @@ public class LlmGateway {
             java.util.function.Function<ProviderResolution, R> invoke, int[] totalRetries, Integer override,
             Duration limit) {
         attempted.add(target.describe());
+        checkHardLimit(target);
         int retriesDone = 0;
         while (true) {
             try {
-                R r = withTimeout(target.resolvedProvider(), limit, () -> invoke.apply(target));
+                R r = measured(target, () -> withTimeout(target.resolvedProvider(), limit, () -> invoke.apply(target)));
                 cooldowns.onSuccess(target.describe());
                 if (retriesDone == 0 && attempted.size() == 1) {
                     metrics.served(target.describe(), 0);
@@ -759,7 +866,12 @@ public class LlmGateway {
 
     /** As above with a per-request timeout in seconds (null = adapter's own timeouts). */
     public OpResult<LlmEmbeddingResponse> embedWithMeta(LlmEmbeddingRequest request, Integer numRetries, Double timeout) {
-        return callOpMeta(LlmCapability.EMBEDDINGS, request.getProvider(), request.getModel(), numRetries, timeout, r -> {
+        return embedWithMeta(request, numRetries, timeout, Set.of());
+    }
+
+    /** As above with routing tags (see {@code providerOptions.tags} on chat). */
+    public OpResult<LlmEmbeddingResponse> embedWithMeta(LlmEmbeddingRequest request, Integer numRetries, Double timeout, Set<String> tags) {
+        return callOpMeta(LlmCapability.EMBEDDINGS, request.getProvider(), request.getModel(), numRetries, timeout, tags, r -> {
             if (request.getModel() == null || request.getModel().isBlank()) {
                 // legacy behaviour: a provider alone resolves to that provider's default model
                 r = router.resolve(request.getProvider(), null);
@@ -785,7 +897,12 @@ public class LlmGateway {
 
     /** As above with a per-request timeout in seconds (null = adapter's own timeouts). */
     public OpResult<LlmImageResponse> generateImageWithMeta(LlmImageRequest request, Integer numRetries, Double timeout) {
-        return callOpMeta(LlmCapability.IMAGE_GENERATION, request.getProvider(), request.getModel(), numRetries, timeout, r -> {
+        return generateImageWithMeta(request, numRetries, timeout, Set.of());
+    }
+
+    /** As above with routing tags (see {@code providerOptions.tags} on chat). */
+    public OpResult<LlmImageResponse> generateImageWithMeta(LlmImageRequest request, Integer numRetries, Double timeout, Set<String> tags) {
+        return callOpMeta(LlmCapability.IMAGE_GENERATION, request.getProvider(), request.getModel(), numRetries, timeout, tags, r -> {
             LlmImageRequest routed = new LlmImageRequest(r.resolvedProvider(), request.getPrompt(),
                     modelOr(r, request.getModel()), request.getN(), request.getSize(), request.getQuality(),
                     request.getStyle(), request.getOptions());
@@ -833,7 +950,12 @@ public class LlmGateway {
 
     /** As above with a per-request timeout in seconds (null = adapter's own timeouts). */
     public OpResult<LlmTtsResponse> textToSpeechWithMeta(LlmTtsRequest request, Integer numRetries, Double timeout) {
-        return callOpMeta(LlmCapability.AUDIO_TTS, request.getProvider(), request.getModel(), numRetries, timeout, r -> {
+        return textToSpeechWithMeta(request, numRetries, timeout, Set.of());
+    }
+
+    /** As above with routing tags (see {@code providerOptions.tags} on chat). */
+    public OpResult<LlmTtsResponse> textToSpeechWithMeta(LlmTtsRequest request, Integer numRetries, Double timeout, Set<String> tags) {
+        return callOpMeta(LlmCapability.AUDIO_TTS, request.getProvider(), request.getModel(), numRetries, timeout, tags, r -> {
             LlmTtsRequest routed = new LlmTtsRequest(r.resolvedProvider(), modelOr(r, request.getModel()),
                     request.getInput(), request.getVoice(), request.getSpeed(), request.getResponseFormat());
             return r.adapter().textToSpeech(routed);
@@ -856,7 +978,12 @@ public class LlmGateway {
 
     /** As above with a per-request timeout in seconds (null = adapter's own timeouts). */
     public OpResult<LlmModerationResponse> moderateWithMeta(LlmModerationRequest request, Integer numRetries, Double timeout) {
-        return callOpMeta(LlmCapability.MODERATION, request.getProvider(), request.getModel(), numRetries, timeout, r -> {
+        return moderateWithMeta(request, numRetries, timeout, Set.of());
+    }
+
+    /** As above with routing tags (see {@code providerOptions.tags} on chat). */
+    public OpResult<LlmModerationResponse> moderateWithMeta(LlmModerationRequest request, Integer numRetries, Double timeout, Set<String> tags) {
+        return callOpMeta(LlmCapability.MODERATION, request.getProvider(), request.getModel(), numRetries, timeout, tags, r -> {
             LlmModerationRequest routed = new LlmModerationRequest(r.resolvedProvider(),
                     modelOr(r, request.getModel()), request.getInput());
             return r.adapter().moderate(routed);
