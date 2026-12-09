@@ -395,6 +395,15 @@ public class LlmController {
                     m.put("maxInputTokens", window);
                     m.put("maxInputTokensFrom", stats.hasOwnMaxInputTokens(d.id()) ? "deployment" : "catalogue");
                 }
+                var budget = stats.budgets().all().get("deployment:" + d.id());
+                if (budget != null) {
+                    double spent = stats.budgets().spent("deployment:" + d.id());
+                    m.put("budget", Map.of("limit", budget.limit(), "period", budget.period().toString(),
+                            "spent", spent, "remaining", Math.max(0, budget.limit() - spent)));
+                }
+                if (stats.maxOutputTokensOf(d) != null) {
+                    m.put("maxOutputTokens", stats.maxOutputTokensOf(d));
+                }
                 stats.info(d).ifPresent(i -> {
                     if (i.blendedCost() != null && stats.costOf(d.id()) == null) {
                         m.put("catalogCostPerMillionTokens", i.blendedCost());

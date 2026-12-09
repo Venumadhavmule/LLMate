@@ -20,7 +20,7 @@ public enum SelectionStrategy {
             return SIMPLE_SHUFFLE;
         }
         return switch (s.trim().toLowerCase(Locale.ROOT)) {
-            case "simple-shuffle", "shuffle" -> SIMPLE_SHUFFLE;
+            case "simple-shuffle", "shuffle", "provider-budget-routing" -> SIMPLE_SHUFFLE;
             case "least-busy" -> LEAST_BUSY;
             case "latency-based-routing", "lowest-latency" -> LOWEST_LATENCY;
             case "usage-based-routing", "usage-based-routing-v2", "lowest-usage" -> LOWEST_USAGE;

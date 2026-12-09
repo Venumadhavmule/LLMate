@@ -257,6 +257,27 @@ class CooldownsTest {
     }
 
     @Test
+    void onlyOneInstanceProbesAndTheOthersReadItsResultFromTheStore() {
+        var store = new com.llmate.store.InMemorySharedStore(System::currentTimeMillis);
+        FakeAdapter ollama = new FakeAdapter("ollama").thenOk("y");
+        ollama.available = false;
+        Rig r = new Rig().configure(p -> p.getRouting().getHealthCheck().setEnabled(true)).build(new FakeAdapter("openai").thenOk("x"), ollama);
+        HealthChecker leader = new HealthChecker(r.registry, r.gateway.cooldowns(), r.props);
+        leader.useSharedStore(store);
+        leader.runOnce();
+        assertThat(store.get("health:ollama")).isPresent();
+        // a second instance with its own cooldowns and a provider that would answer "available": it must not probe
+        FakeAdapter ollama2 = new FakeAdapter("ollama").thenOk("y");
+        ollama2.available = true;
+        Rig r2 = new Rig().configure(p -> p.getRouting().getHealthCheck().setEnabled(true)).build(new FakeAdapter("openai").thenOk("x"), ollama2);
+        HealthChecker follower = new HealthChecker(r2.registry, r2.gateway.cooldowns(), r2.props);
+        follower.useSharedStore(store);
+        follower.runOnce();
+        assertThat(follower.results()).filteredOn(x -> x.id().equals("ollama")).extracting(HealthChecker.Result::healthy).containsExactly(false);
+        assertThat(r2.gateway.cooldowns().isCoolingDown("ollama/llama3.2")).isTrue();
+    }
+
+    @Test
     void healthResultsAreStoredAndSkippedIdsAreNotProbed() {
         FakeAdapter openai = new FakeAdapter("openai").thenOk("x");
         FakeAdapter ollama = new FakeAdapter("ollama").thenOk("y");

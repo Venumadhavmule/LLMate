@@ -5,6 +5,7 @@ public enum LlmErrorCode {
   LLM_AUTH_FAILED("UpstreamAuthenticationFailed", 401),
   LLM_PROVIDER_NOT_FOUND("ProviderNotFound", 404),
   LLM_RATE_LIMIT("RateLimitExceeded", 429),
+  LLM_BUDGET_EXCEEDED("BudgetExceeded", 429),
   LLM_PROVIDER_ERROR("UpstreamProviderError", 502),
   LLM_CONTEXT_WINDOW("ContextWindowExceeded", 400),
   LLM_CONTENT_POLICY("ContentPolicyViolation", 400),

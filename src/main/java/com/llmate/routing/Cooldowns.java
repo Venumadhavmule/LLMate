@@ -56,6 +56,58 @@ public final class Cooldowns {
     }
 
     private volatile CooldownListener listener;
+    /** Cooldowns and allowed-fails counts shared with the other instances; null = this process only. */
+    private volatile com.llmate.store.TieredCache shared;
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
+
+    /**
+     * Shares cooldowns through the store (LiteLLM {@code deployment:{id}:cooldown} and {@code ...:allowed_fails}): a
+     * cooldown set here is seen by the other instances within {@code readThrottle}, and failures count fleet-wide. A store
+     * failure leaves the local behaviour untouched.
+     */
+    public void useSharedStore(com.llmate.store.SharedStore store, Duration readThrottle) {
+        this.shared = store == null ? null : new com.llmate.store.TieredCache(store, Duration.ofSeconds(5), readThrottle,
+                () -> clockMillis.getAsLong());
+    }
+
+    private static String cooldownKey(String key) {
+        return "deployment:" + key + ":cooldown";
+    }
+
+    private void publish(String key, Duration d, LlmException failure, long now) {
+        com.llmate.store.TieredCache sh = shared;
+        if (sh == null) {
+            return;
+        }
+        String json = "{\"exception_received\":\"" + failure.failureKind() + "\",\"status_code\":\""
+                + failure.upstreamStatus() + "\",\"timestamp\":" + now / 1000.0 + ",\"cooldown_time\":"
+                + d.toMillis() / 1000.0 + "}";
+        sh.set(cooldownKey(key), json, d);
+    }
+
+    /** True (and remembered locally) when another instance put {@code key} into a cooldown that is still running. */
+    private boolean remoteCooling(String key) {
+        com.llmate.store.TieredCache sh = shared;
+        if (sh == null) {
+            return false;
+        }
+        String ck = cooldownKey(key);
+        String v = sh.getMany(java.util.List.of(ck)).get(ck);
+        if (v == null) {
+            return false;
+        }
+        try {
+            var n = JSON.readTree(v);
+            long end = (long) ((n.path("timestamp").asDouble() + n.path("cooldown_time").asDouble()) * 1000);
+            if (end > clockMillis.getAsLong()) {
+                until.put(key, end);
+                return true;
+            }
+        } catch (Exception e) {
+            // an entry we cannot read is not a cooldown
+        }
+        return false;
+    }
 
     public void setCooldownListener(CooldownListener l) {
         this.listener = l;
@@ -144,7 +196,9 @@ public final class Cooldowns {
         }
         count(key, clockMillis.getAsLong(), false);
         failures.remove(key);
-        until.remove(key);
+        if (until.remove(key) != null && shared != null) {
+            shared.delete(cooldownKey(key));
+        }
     }
 
     /** Counts a request in the key's current minute and returns {requests, failures}. */
@@ -188,6 +242,10 @@ public final class Cooldowns {
             q.addLast(now);
             count = q.size();
         }
+        com.llmate.store.TieredCache sh = shared;
+        if (sh != null) { // fleet-wide count: a fixed window of the cooldown time that starts at the first failure
+            count = Math.max(count, (int) sh.increment("deployment:" + key + ":allowed_fails", 1, time));
+        }
         boolean trip = immediate || count > allowed || ratioTripped;
         if (trip && solo.contains(key) && !(rf[0] >= soloBusyRequests && rf[1] == rf[0])) {
             return; // LiteLLM: a lone deployment is never cooled unless busy and failing every request
@@ -201,6 +259,7 @@ public final class Cooldowns {
                 }
             }
             until.put(key, now + d.toMillis());
+            publish(key, d, failure, now);
             CooldownListener l = listener;
             if (l != null) {
                 l.onCooldown(key, d, failure.failureKind());
@@ -255,11 +314,11 @@ public final class Cooldowns {
         }
         Long u = until.get(key);
         if (u == null) {
-            return false;
+            return remoteCooling(key);
         }
         if (clockMillis.getAsLong() >= u) {
             until.remove(key, u);
-            return false;
+            return remoteCooling(key);
         }
         return true;
     }

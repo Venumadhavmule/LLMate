@@ -9,6 +9,7 @@ import com.llmate.routing.Cooldowns;
 import com.llmate.routing.FallbackChains;
 import com.llmate.routing.MockFailures;
 import com.llmate.routing.CostCalculator;
+import com.llmate.routing.Deployment;
 import com.llmate.routing.RetryPolicy;
 import com.llmate.routing.RoutingMetrics;
 import com.llmate.provider.ProviderErrorClassifier;
@@ -107,12 +108,49 @@ public class LlmGateway {
     private final DoubleSupplier random;
     private final ContextWindowCheck contextWindow;
     private final Cooldowns cooldowns;
-    private final com.llmate.cache.ResponseCache<LlmChatResponse> responseCache;
-    private final com.llmate.cache.ResponseCache<float[]> embeddingCache;
-    private final com.llmate.cache.ResponseCache<LlmModerationResponse> moderationCache;
-    private final com.llmate.cache.ResponseCache<LlmImageResponse> imageCache;
-    private final com.llmate.cache.ResponseCache<LlmTtsResponse> ttsCache;
+    private volatile com.llmate.cache.ResponseCache<LlmChatResponse> responseCache;
+    private volatile com.llmate.cache.ResponseCache<float[]> embeddingCache;
+    private volatile com.llmate.cache.ResponseCache<LlmModerationResponse> moderationCache;
+    private volatile com.llmate.cache.ResponseCache<LlmImageResponse> imageCache;
+    private volatile com.llmate.cache.ResponseCache<LlmTtsResponse> ttsCache;
     private com.llmate.routing.HealthChecker healthChecker;
+
+    /**
+     * With {@code llmate.cache.type=store} the response caches live in the shared store (Redis...) instead of the process,
+     * so every instance serves what any instance computed. Called by Spring when a store bean exists.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void useSharedStore(com.llmate.store.SharedStore store) {
+        var sc = props.getStore();
+        if (store != null && !"memory".equalsIgnoreCase(sc.getType())) {
+            if (sc.isUseCooldowns()) {
+                cooldowns.useSharedStore(store, sc.getReadThrottle());
+            }
+            if (sc.isUseSpend()) {
+                router.deployments().budgets().useSharedStore(store, sc.getSyncInterval(), sc.getReadThrottle());
+            }
+            if (sc.isUseHealth() && healthChecker != null) {
+                healthChecker.useSharedStore(store);
+            }
+            if (sc.isUsePins()) {
+                router.deployments().useSharedPins(store);
+            }
+            if (sc.isUseUsage()) {
+                router.deployments().stats().useSharedStore(store, sc.getSyncInterval(), sc.getReadThrottle());
+            }
+        }
+        if (store == null || !props.getCache().isEnabled() || !"store".equalsIgnoreCase(props.getCache().getType())) {
+            return;
+        }
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules()
+                .configure(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+        int max = props.getCache().getMaxEntryChars();
+        this.responseCache = new com.llmate.cache.StoreBackedResponseCache<>(store, mapper, LlmChatResponse.class, "cache:chat:", max, System::currentTimeMillis);
+        this.embeddingCache = new com.llmate.cache.StoreBackedResponseCache<>(store, mapper, float[].class, "cache:emb:", max, System::currentTimeMillis);
+        this.moderationCache = new com.llmate.cache.StoreBackedResponseCache<>(store, mapper, LlmModerationResponse.class, "cache:mod:", max, System::currentTimeMillis);
+        this.imageCache = new com.llmate.cache.StoreBackedResponseCache<>(store, mapper, LlmImageResponse.class, "cache:img:", max, System::currentTimeMillis);
+        this.ttsCache = new com.llmate.cache.StoreBackedResponseCache<>(store, mapper, LlmTtsResponse.class, "cache:tts:", max, System::currentTimeMillis);
+    }
 
     /** Blocking sleep, injectable so tests do not wait. */
     @FunctionalInterface
@@ -403,6 +441,9 @@ public class LlmGateway {
             metrics.deploymentLatency(key, latency, false);
             long used = r instanceof com.llmate.model.LlmChatResponse cr && cr.getUsage() != null
                     ? cr.getUsage().getTotalTokens() : 0;
+            if (r instanceof com.llmate.model.LlmChatResponse ur) {
+                stats.addUsage(key, ur.getUsage());
+            }
             if (reservation != null) {
                 reservation.settle(used);
             } else {
@@ -797,11 +838,29 @@ public class LlmGateway {
             return null;
         }
         metrics.cost(served.resolvedProvider(), served.resolvedModel(), c.total());
+        recordSpend(served, c.total());
         return c.total();
+    }
+
+    /** Adds the cost of a served call to the budget windows of its provider and deployment. */
+    private void recordSpend(ProviderResolution served, double cost) {
+        var b = router.deployments().budgets();
+        if (b.isEmpty()) {
+            return;
+        }
+        var d = router.deployments().deploymentOf(served);
+        b.record(d.map(Deployment::providerType).orElse(served.resolvedProvider()), d.map(Deployment::id).orElse(served.resolvedProvider()), cost);
     }
 
     /** Hard limits: refuse a saturated deployment before calling it (no retry, no cooldown; the chain moves on). */
     private void checkHardLimit(ProviderResolution target) {
+        var bud = router.deployments().budgets();
+        if (!bud.isEmpty()) {
+            var d = router.deployments().deploymentOf(target);
+            if (bud.isOver(d.map(Deployment::providerType).orElse(target.resolvedProvider()), d.map(Deployment::id).orElse(target.resolvedProvider()))) {
+                throw new com.llmate.exception.LlmBudgetExceededException("Budget exceeded for " + target.describe());
+            }
+        }
         if (props.getRouting().isHardLimits() && router.deployments().limitReached(target.describe())) {
             throw new LlmRateLimitException("Deployment " + target.describe() + " is at its configured limit");
         }
@@ -1060,6 +1119,7 @@ public class LlmGateway {
             routing.put("cost", c == null ? null : c.total());
             if (c != null) {
                 metrics.cost(served.resolvedProvider(), served.resolvedModel(), c.total());
+                recordSpend(served, c.total());
             }
         }
         return LlmStreamChunk.builder().deltaContent("").provider(served == null ? null : served.resolvedProvider())
@@ -1147,6 +1207,7 @@ public class LlmGateway {
                             if (c.getUsage() != null && c.getUsage().getTotalTokens() > 0) {
                                 // stream tokens count for tpm / usage-based routing and for the cost
                                 usage = c.getUsage();
+                                stats.addUsage(statKey, c.getUsage());
                                 if (reservation[0] != null) {
                                     reservation[0].settle(c.getUsage().getTotalTokens());
                                 } else {

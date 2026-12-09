@@ -48,6 +48,7 @@ public class GlobalExceptionHandler {
       case LLM_PROVIDER_NOT_FOUND -> "Check available providers at GET /api/v1/providers";
       case LLM_AUTH_FAILED -> "The API key configured for this provider is invalid or missing.";
       case LLM_RATE_LIMIT -> "The provider returned HTTP 429. Retry after a short delay.";
+      case LLM_BUDGET_EXCEEDED -> "The spend budget of every candidate deployment or provider is used up for its current window.";
       case LLM_PROVIDER_ERROR -> "The upstream LLM provider returned an error. Check provider status and model name.";
       default -> null;
     };

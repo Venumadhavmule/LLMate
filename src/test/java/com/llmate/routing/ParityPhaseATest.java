@@ -55,6 +55,11 @@ class ParityPhaseATest {
         com.llmate.gateway.LlmGateway gateway;
 
         Setup(LlmateProperties.ModelEntry... entries) {
+            this(p -> { }, entries);
+        }
+
+        Setup(java.util.function.Consumer<LlmateProperties> customise, LlmateProperties.ModelEntry... entries) {
+            customise.accept(props);
             props.setModelList(new ArrayList<>(List.of(entries)));
             ProviderRegistry registry = new ProviderRegistry(List.of());
             DeploymentRegistry dr = new DeploymentRegistry(props, registry, List.of(factory), () -> 0.0);
@@ -83,6 +88,102 @@ class ParityPhaseATest {
         assertThat(seen.get(0).served()).isNotNull();
         assertThat(seen.get(0).cost()).isEqualTo(4.0);
         assertThat(seen.get(0).error()).isNull();
+    }
+
+    @Test
+    void aDeploymentOverItsBudgetIsSkippedAndAloneItIsRefused() {
+        LlmateProperties.ModelEntry a = entry("g", "m-a");
+        a.setInputCostPerMillion(1_000_000.0);
+        a.setOutputCostPerMillion(3_000_000.0);   // 4.0 per test call
+        a.setMaxBudget(3.0);
+        a.setBudgetDuration(Duration.ofHours(1));
+        LlmateProperties.ModelEntry b = entry("g", "m-b");
+        Setup s = new Setup(a, b);
+        s.factory.made.get("g-1").thenOk("x");
+        s.factory.made.get("g-2").thenOk("y");
+        assertThat(s.gateway.chat(request(null, "g")).getServedBy()).startsWith("g-1/");
+        assertThat(s.router.deployments().budgets().spent("deployment:g-1")).isEqualTo(4.0);
+        assertThat(s.gateway.chat(request(null, "g")).getServedBy()).startsWith("g-2/");
+
+        LlmateProperties.ModelEntry only = entry("h", "m");
+        only.setInputCostPerMillion(1_000_000.0);
+        only.setOutputCostPerMillion(3_000_000.0);
+        only.setMaxBudget(3.0);
+        only.setBudgetDuration(Duration.ofHours(1));
+        Setup s2 = new Setup(only);
+        s2.factory.made.get("h-1").thenOk("x");
+        s2.gateway.chat(request(null, "h"));
+        assertThatThrownBy(() -> s2.gateway.chat(request(null, "h"))).isInstanceOf(com.llmate.exception.LlmBudgetExceededException.class).hasMessageContaining("Budget exceeded");
+    }
+
+    @Test
+    void modelsShowsTheBudgetSpentAndRemaining() {
+        LlmateProperties.ModelEntry a = entry("g", "m");
+        a.setInputCostPerMillion(1_000_000.0);
+        a.setOutputCostPerMillion(3_000_000.0);
+        a.setMaxBudget(10.0);
+        a.setBudgetDuration(Duration.ofHours(1));
+        Setup s = new Setup(a);
+        s.factory.made.get("g-1").thenOk("x");
+        s.gateway.chat(request(null, "g"));
+        var c = new com.llmate.controller.LlmController(s.gateway, new ProviderRegistry(List.of()), s.props,
+                java.util.Optional.empty(), s.router);
+        @SuppressWarnings("unchecked")
+        var groups = (Map<String, Object>) c.models().get("groups");
+        assertThat(groups.toString()).contains("spent=4.0", "remaining=6.0", "limit=10.0");
+    }
+
+    @Test
+    void dailyAndSplitTokenLimitsMakeADeploymentSaturated() {
+        LlmateProperties.ModelEntry a = entry("g", "m-a");
+        a.setRpd(2);
+        LlmateProperties.ModelEntry b = entry("g", "m-b");
+        b.setOtpm(1);
+        LlmateProperties.ModelEntry c = entry("g", "m-c");
+        c.setItpm(1_000_000);
+        Setup s = new Setup(a, b, c);
+        var stats = s.router.deployments().stats();
+        var reg = s.router.deployments();
+        assertThat(reg.limitReached("g-1/m-a")).isFalse();
+        stats.begin("g-1/m-a");
+        stats.begin("g-1/m-a");
+        assertThat(reg.limitReached("g-1/m-a")).isTrue();     // rpd
+        stats.addUsage("g-2/m-b", com.llmate.model.LlmUsage.of(5, 3));
+        assertThat(reg.limitReached("g-2/m-b")).isTrue();     // otpm
+        stats.addUsage("g-3/m-c", new com.llmate.model.LlmUsage(10, 1, 11, 10, 0)); // all prompt tokens cached
+        assertThat(stats.inputTokensLastMinute("g-3/m-c")).isZero();
+        assertThat(reg.limitReached("g-3/m-c")).isFalse();
+        LlmateProperties.ModelEntry bad = entry("g", "m");
+        bad.setTpd(-1);
+        assertThatThrownBy(() -> new Setup(bad)).hasMessageContaining("tpd");
+    }
+
+    @Test
+    void theDailyWindowResetsAtTheConfiguredTime() {
+        long[] now = {0};
+        var st = new DeploymentStats(() -> now[0]);
+        st.setDailyResetOffset(Duration.ofHours(6));
+        now[0] = Duration.ofHours(30).toMillis();       // 06:00 next day, a new window
+        st.addDailyRequest("k");
+        assertThat(st.requestsToday("k")).isEqualTo(1);
+        now[0] = Duration.ofHours(29).toMillis();       // 05:00: still the earlier window
+        assertThat(st.requestsToday("k")).isZero();
+    }
+
+    @Test
+    void providerBudgetsAreValidatedAndCountCostsOfTheProvider() {
+        LlmateProperties.Budget bad = new LlmateProperties.Budget();
+        assertThatThrownBy(() -> new Setup(p -> p.getRouting().getBudgets().put("openai-compatible", bad), entry("g", "m")))
+                .hasMessageContaining("budgets");
+        LlmateProperties.ModelEntry e = entry("g", "m");
+        e.setInputCostPerMillion(1_000_000.0);
+        e.setOutputCostPerMillion(3_000_000.0);
+        LlmateProperties.Budget b = new LlmateProperties.Budget();
+        b.setLimit(3.0);
+        Setup s = new Setup(p -> p.getRouting().getBudgets().put("openai-compatible", b), e);
+        s.factory.made.get("g-1").thenOk("x");
+        s.gateway.chat(request(null, "g"));
+        assertThat(s.router.deployments().budgets().isOver("openai-compatible", "g-1")).isTrue();
     }
 
     @Test
@@ -242,6 +343,35 @@ class ParityPhaseATest {
         assertThatThrownBy(() -> s.gateway.chat(req)).hasMessageContaining("context window");
         assertThat(s.router.deployments().maxInputTokensOf(
                 s.router.deployments().deployments("g").get(0))).isEqualTo(10);
+    }
+
+    @Test
+    void deploymentMaxOutputTokensIsKeptAndValidated() {
+        LlmateProperties.ModelEntry e = entry("g", "m");
+        e.setMaxOutputTokens(4096);
+        Setup s = new Setup(e);
+        assertThat(s.router.deployments().maxOutputTokensOf(s.router.deployments().deployments("g").get(0))).isEqualTo(4096);
+        LlmateProperties.ModelEntry bad = entry("g", "m");
+        bad.setMaxOutputTokens(0);
+        assertThatThrownBy(() -> new Setup(bad)).hasMessageContaining("max-output-tokens");
+    }
+
+    @Test
+    void credentialNameFillsTheKeyAndBaseUrlAndMustExist() {
+        LlmateProperties.ModelEntry e = entry("g", "m");
+        e.setApiKey(null);
+        e.setBaseUrl(null);
+        e.setCredentialName("shared");
+        LlmateProperties.Credential c = new LlmateProperties.Credential();
+        c.setApiKey("k1");
+        c.setBaseUrl("http://shared.example/v1");
+        Setup s = new Setup(props -> props.getCredentials().put("shared", c), e);
+        var d = s.router.deployments().deployments("g").get(0);
+        assertThat(d.apiKey()).isEqualTo("k1");
+        assertThat(d.baseUrl()).isEqualTo("http://shared.example/v1");
+        LlmateProperties.ModelEntry bad = entry("g", "m");
+        bad.setCredentialName("nope");
+        assertThatThrownBy(() -> new Setup(bad)).hasMessageContaining("credential-name");
     }
 
     @Test

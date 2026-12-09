@@ -68,6 +68,29 @@ class ModerationCacheTest {
     }
 
     @Test
+    void withTheSharedStoreOneInstanceServesWhatAnotherComputed() {
+        String url = System.getenv("LLMATE_TEST_REDIS");
+        com.llmate.store.SharedStore shared = url != null && !url.isBlank()
+                ? com.llmate.store.JedisSharedStore.fromUrl(url) : new com.llmate.store.InMemorySharedStore();
+        ModAdapter a = new ModAdapter();
+        ModAdapter b = new ModAdapter();
+        Rig ra = rig(a, true);
+        Rig rb = rig(b, true);
+        ra.props.getCache().setType("store");
+        rb.props.getCache().setType("store");
+        ra.gateway.useSharedStore(shared);
+        rb.gateway.useSharedStore(shared);
+        var req = new LlmModerationRequest("a", "m1", "hello " + java.util.UUID.randomUUID());
+        var first = ra.gateway.moderateWithMeta(req);
+        var second = rb.gateway.moderateWithMeta(req);
+        assertThat(a.calls.get()).isEqualTo(1);
+        assertThat(b.calls.get()).isZero();
+        assertThat(second.servedBy()).isEqualTo("cache");
+        assertThat(second.cacheKey()).isEqualTo(first.cacheKey());
+        assertThat(second.value().isFlagged()).isTrue();
+    }
+
+    @Test
     void aCooledPrimaryIsSkippedOnNonChatCallsToo() {
         ModAdapter a = new ModAdapter();
         ModAdapter b = new ModAdapter() { @Override public String providerId() { return "b"; } };

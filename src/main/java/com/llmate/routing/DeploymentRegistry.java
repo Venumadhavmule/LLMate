@@ -39,6 +39,10 @@ public class DeploymentRegistry {
     /** Deployments configured with {@code stream-usage=false}. */
     private final java.util.Set<String> noStreamUsage = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final Map<String, Integer> numRetries = new java.util.concurrent.ConcurrentHashMap<>();
+    /** itpm, otpm, rpd, tpd per deployment id (only deployments that set one). */
+    private final Map<String, long[]> extraLimits = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Budgets budgets = new Budgets(System::currentTimeMillis);
+    private final Map<String, Integer> maxOutputTokens = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, Integer> maxInputTokens = new java.util.concurrent.ConcurrentHashMap<>();
     /** Deployment id to {vision, tools, json} overrides of the catalogue flags (null entry = not overridden). */
     private final Map<String, Boolean[]> capabilityOverrides = new java.util.concurrent.ConcurrentHashMap<>();
@@ -96,6 +100,19 @@ public class DeploymentRegistry {
         this.weightedFailover = props.getRouting().isWeightedFailover();
         props.getRouting().getGroupStrategy().forEach((g, v) ->
                 groupStrategies.put(g.toLowerCase(Locale.ROOT), SelectionStrategy.parse(v)));
+        try {
+            stats.setDailyResetOffset(Duration.between(java.time.LocalTime.MIDNIGHT,
+                    java.time.LocalTime.parse(props.getRouting().getDailyResetTime())));
+        } catch (java.time.format.DateTimeParseException ex) {
+            throw new IllegalStateException("llmate.routing.daily-reset-time must be HH:mm, got '"
+                    + props.getRouting().getDailyResetTime() + "'");
+        }
+        props.getRouting().getBudgets().forEach((p, b) -> {
+            if (!(b.getLimit() > 0) || b.getPeriod() == null || b.getPeriod().isZero() || b.getPeriod().isNegative()) {
+                throw new IllegalStateException("llmate.routing.budgets." + p + ": 'limit' and 'period' must be > 0");
+            }
+            budgets.set("provider:" + p, new Budgets.Limit(b.getLimit(), b.getPeriod()));
+        });
         providers.all().stream().map(LlmProviderAdapter::providerId)
                 .sorted().forEach(id -> implicit.add(Deployment.wildcard(id.toLowerCase(Locale.ROOT))));
         this.providers = providers;
@@ -105,6 +122,7 @@ public class DeploymentRegistry {
             index++;
             String where = "llmate.model-list[" + (index - 1) + "]";
             try {
+            applyCredential(e, props.getCredentials(), where);
             if (isPattern(e)) {
                 addPattern(e, where);
             } else {
@@ -119,6 +137,24 @@ public class DeploymentRegistry {
         }
         checkCrossGroupCollisions(props.getRouting().isCrossGroupCollisionCheck());
         buildRoutingGroups(props.getRouting().getRoutingGroups());
+    }
+
+    /** Fills the entry's missing {@code api-key} / {@code base-url} from its named credential block. */
+    private static void applyCredential(LlmateProperties.ModelEntry e, Map<String, LlmateProperties.Credential> all, String where) {
+        String name = e.getCredentialName();
+        if (name == null || name.isBlank()) {
+            return;
+        }
+        LlmateProperties.Credential c = all.get(name.trim());
+        if (c == null) {
+            throw new IllegalStateException(where + ": unknown 'credential-name' '" + name + "', known: " + new TreeSet<>(all.keySet()));
+        }
+        if ((e.getApiKey() == null || e.getApiKey().isBlank()) && c.getApiKey() != null) {
+            e.setApiKey(c.getApiKey());
+        }
+        if ((e.getBaseUrl() == null || e.getBaseUrl().isBlank()) && c.getBaseUrl() != null) {
+            e.setBaseUrl(c.getBaseUrl());
+        }
     }
 
     /** Same upstream in two groups with different limits: each group counts its own usage, so the limits are not shared. */
@@ -277,6 +313,25 @@ public class DeploymentRegistry {
                 throw new IllegalStateException(where + ": 'max-input-tokens' must be > 0");
             }
             maxInputTokens.put(id, e.getMaxInputTokens());
+        }
+        if (e.getItpm() < 0 || e.getOtpm() < 0 || e.getRpd() < 0 || e.getTpd() < 0) {
+            throw new IllegalStateException(where + ": 'itpm', 'otpm', 'rpd' and 'tpd' must be >= 0");
+        }
+        if (e.getItpm() > 0 || e.getOtpm() > 0 || e.getRpd() > 0 || e.getTpd() > 0) {
+            extraLimits.put(id, new long[] {e.getItpm(), e.getOtpm(), e.getRpd(), e.getTpd()});
+        }
+        if (e.getMaxBudget() != null) {
+            if (!(e.getMaxBudget() > 0) || e.getBudgetDuration() == null || e.getBudgetDuration().isZero()
+                    || e.getBudgetDuration().isNegative()) {
+                throw new IllegalStateException(where + ": 'max-budget' and 'budget-duration' must both be set and > 0");
+            }
+            budgets.set("deployment:" + id, new Budgets.Limit(e.getMaxBudget(), e.getBudgetDuration()));
+        }
+        if (e.getMaxOutputTokens() != null) {
+            if (e.getMaxOutputTokens() <= 0) {
+                throw new IllegalStateException(where + ": 'max-output-tokens' must be > 0");
+            }
+            maxOutputTokens.put(id, e.getMaxOutputTokens());
         }
         if (e.getSupportsVision() != null || e.getSupportsTools() != null || e.getSupportsJson() != null) {
             capabilityOverrides.put(id, new Boolean[] {e.getSupportsVision(), e.getSupportsTools(), e.getSupportsJson()});
@@ -625,10 +680,22 @@ public class DeploymentRegistry {
                 d.tpm() > 0 ? Math.max(0, d.tpm() - stats.tokensLastMinute(key)) : -1};
     }
 
+    /** Spend of providers and deployments in their budget windows. */
+    public Budgets budgets() {
+        return budgets;
+    }
+
     private boolean saturated(Entry e) {
         Deployment d = e.deployment();
         String key = e.resolution().describe();
-        return (d.maxParallelRequests() > 0 && stats.inFlight(key) >= d.maxParallelRequests())
+        long[] x = extraLimits.get(d.id());
+        if (x != null && ((x[0] > 0 && stats.inputTokensLastMinute(key) >= x[0])
+                || (x[1] > 0 && stats.outputTokensLastMinute(key) >= x[1])
+                || (x[2] > 0 && stats.requestsToday(key) >= x[2])
+                || (x[3] > 0 && stats.tokensToday(key) >= x[3]))) {
+            return true;
+        }
+        return budgets.isOver(d.providerType(), d.id()) || (d.maxParallelRequests() > 0 && stats.inFlight(key) >= d.maxParallelRequests())
                 || (d.rpm() > 0 && stats.requestsLastMinute(key) >= d.rpm())
                 || (d.tpm() > 0 && stats.tokensLastMinute(key) >= d.tpm());
     }
@@ -677,7 +744,8 @@ public class DeploymentRegistry {
      */
     public Optional<ProviderResolution> pinned(String group, String session, Predicate<String> coolingDown,
                                                Set<String> requestTags) {
-        Object[] pin = pins.get(pinKey(group, session));
+        Object[] local = pins.get(pinKey(group, session));
+        final Object[] pin = local != null ? local : sharedPin(group, session);
         if (pin == null) {
             return Optional.empty();
         }
@@ -705,6 +773,47 @@ public class DeploymentRegistry {
             pins.values().removeIf(p -> (long) p[1] <= now);
         }
         pins.put(pinKey(group, session), new Object[] {target.describe(), clock.getAsLong() + affinityTtlMs});
+        com.llmate.store.SharedStore st = sharedPins;
+        if (st != null) {
+            try {
+                st.set(sharedPinKey(group, session), target.describe(), Duration.ofMillis(affinityTtlMs));
+            } catch (RuntimeException e) {
+                log.debug("LLMate: pin not written to the shared store: {}", e.toString());
+            }
+        }
+    }
+
+    private volatile com.llmate.store.SharedStore sharedPins;
+
+    /** Session pins also live in {@code store} ({@code pin:{group}:{session}}), so every instance keeps a session on its deployment; a read extends the ttl. */
+    public void useSharedPins(com.llmate.store.SharedStore store) {
+        this.sharedPins = store;
+    }
+
+    private static String sharedPinKey(String group, String session) {
+        return "pin:" + (group == null ? "" : group.toLowerCase(Locale.ROOT)) + ":" + session;
+    }
+
+    /** The pin another instance wrote (remembered locally), or null. */
+    private Object[] sharedPin(String group, String session) {
+        com.llmate.store.SharedStore st = sharedPins;
+        if (st == null) {
+            return null;
+        }
+        try {
+            String key = sharedPinKey(group, session);
+            Optional<String> v = st.get(key);
+            if (v.isEmpty()) {
+                return null;
+            }
+            st.expire(key, Duration.ofMillis(affinityTtlMs));
+            Object[] pin = {v.get(), clock.getAsLong() + affinityTtlMs};
+            pins.put(pinKey(group, session), pin);
+            return pin;
+        } catch (RuntimeException e) {
+            log.debug("LLMate: pin not read from the shared store: {}", e.toString());
+            return null;
+        }
     }
 
     /** Call timeout configured on a deployment (by id), or null. */
@@ -892,6 +1001,11 @@ public class DeploymentRegistry {
     public Integer maxInputTokensOf(Deployment d) {
         Integer w = maxInputTokens.get(d.id());
         return w != null ? w : info(d).map(ModelCatalog.Info::maxInputTokens).orElse(null);
+    }
+
+    /** Largest completion of a deployment: its own {@code max-output-tokens}; null if not set. */
+    public Integer maxOutputTokensOf(Deployment d) {
+        return maxOutputTokens.get(d.id());
     }
 
     /** True when the window shown by {@link #maxInputTokensOf(Deployment)} comes from the deployment itself. */

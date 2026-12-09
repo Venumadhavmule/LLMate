@@ -37,7 +37,7 @@ import java.util.Map;
  * </pre>
  */
 @Component
-@ConfigurationProperties(prefix = "llmate")
+@ConfigurationProperties(prefix = "llmate", ignoreUnknownFields = false)
 public class LlmateProperties {
 
     private final ProvidersConfig providers = new ProvidersConfig();
@@ -45,7 +45,22 @@ public class LlmateProperties {
     private final ResilienceConfig resilience = new ResilienceConfig();
     private final TestingConfig testing = new TestingConfig();
     private final CacheConfig cache = new CacheConfig();
+    private final StoreConfig store = new StoreConfig();
     private List<ModelEntry> modelList = new ArrayList<>();
+    /** Shared credential blocks ({@code llmate.credentials.<name>.api-key / base-url}) a model-list entry names with {@code credential-name}. */
+    private Map<String, Credential> credentials = new HashMap<>();
+
+    public Map<String, Credential> getCredentials() { return credentials; }
+    public void setCredentials(Map<String, Credential> v) { this.credentials = v == null ? new HashMap<>() : v; }
+
+    public static class Credential {
+        private String apiKey;
+        private String baseUrl;
+        public String getApiKey() { return apiKey; }
+        public void setApiKey(String v) { this.apiKey = v; }
+        public String getBaseUrl() { return baseUrl; }
+        public void setBaseUrl(String v) { this.baseUrl = v; }
+    }
 
     public List<ModelEntry> getModelList() {
         return modelList;
@@ -66,6 +81,17 @@ public class LlmateProperties {
         private String model;
         private String apiKey;
         private String baseUrl;
+        /** Spend cap of this deployment per {@code budget-duration} (LiteLLM {@code max_budget}); over it the deployment is skipped. */
+        private Double maxBudget;
+        private java.time.Duration budgetDuration;
+        public Double getMaxBudget() { return maxBudget; }
+        public void setMaxBudget(Double v) { this.maxBudget = v; }
+        public java.time.Duration getBudgetDuration() { return budgetDuration; }
+        public void setBudgetDuration(java.time.Duration v) { this.budgetDuration = v; }
+        /** Name of a {@code llmate.credentials} block giving {@code api-key} / {@code base-url} not set on the entry (LiteLLM {@code litellm_credential_name}). */
+        private String credentialName;
+        public String getCredentialName() { return credentialName; }
+        public void setCredentialName(String v) { this.credentialName = v; }
         /** Pick weight; unset: {@code rpm}, else {@code tpm}, else 1 (LiteLLM simple-shuffle). */
         private Double weight;
         /** Priority tier (lower first, LiteLLM {@code order}); a tier is used only while an earlier one has no usable deployment. */
@@ -75,6 +101,19 @@ public class LlmateProperties {
         /** Soft per-minute request / token caps (0 = unlimited), counted in this process. */
         private int rpm = 0;
         private int tpm = 0;
+        /** Further soft caps (0 = unlimited): input / output tokens per minute (cached prompt tokens excluded), requests / tokens per day. Counted in this process. */
+        private int itpm = 0;
+        private int otpm = 0;
+        private int rpd = 0;
+        private int tpd = 0;
+        public int getItpm() { return itpm; }
+        public void setItpm(int v) { this.itpm = v; }
+        public int getOtpm() { return otpm; }
+        public void setOtpm(int v) { this.otpm = v; }
+        public int getRpd() { return rpd; }
+        public void setRpd(int v) { this.rpd = v; }
+        public int getTpd() { return tpd; }
+        public void setTpd(int v) { this.tpd = v; }
         /** Cooldown length after a failure of this deployment (LiteLLM {@code cooldown_time}); null = Retry-After, else the router default. */
         private java.time.Duration cooldownTime;
         /** Tags for request tag routing (LiteLLM {@code tags}); the tag {@code default} marks the catch-all deployments. */
@@ -147,6 +186,10 @@ public class LlmateProperties {
         public void setSupportsJson(Boolean v) { this.supportsJson = v; }
         public Integer getMaxInputTokens() { return maxInputTokens; }
         public void setMaxInputTokens(Integer v) { this.maxInputTokens = v; }
+        /** Largest completion this deployment can produce (LiteLLM {@code model_info.max_output_tokens}); shown in /models. */
+        private Integer maxOutputTokens;
+        public Integer getMaxOutputTokens() { return maxOutputTokens; }
+        public void setMaxOutputTokens(Integer v) { this.maxOutputTokens = v; }
         public String getModelInfoKey() { return modelInfoKey; }
         public void setModelInfoKey(String v) { this.modelInfoKey = v; }
         /** Per-deployment retry budget (LiteLLM {@code litellm_params.num_retries}); request value wins, else this, else the router policy. */
@@ -183,9 +226,85 @@ public class LlmateProperties {
         return cache;
     }
 
+    public StoreConfig getStore() {
+        return store;
+    }
+
+    /**
+     * Store shared by several instances ({@code llmate.store.*}); {@code memory} (default) keeps everything in the process.
+     * {@code redis} needs the optional Jedis jar; {@code custom} means an application-provided {@code SharedStore} bean.
+     */
+    public static class RedisStoreConfig {
+        /** {@code redis://[:password@]host:port[/db]} or {@code rediss://} for TLS. */
+        private String url = "redis://localhost:6379";
+        /** {@code host:port} list: when set, a Redis Cluster client is used instead of {@code url}. */
+        private java.util.List<String> clusterNodes = new java.util.ArrayList<>();
+
+        public String getUrl() { return url; }
+        public void setUrl(String v) { this.url = v; }
+        public java.util.List<String> getClusterNodes() { return clusterNodes; }
+        public void setClusterNodes(java.util.List<String> v) { this.clusterNodes = v; }
+    }
+
+    public static class StoreConfig {
+        private String type = "memory";
+        private String namespace = "llmate";
+        private java.time.Duration timeout = java.time.Duration.ofSeconds(1);
+        private int breakerFailureThreshold = 5;
+        private java.time.Duration breakerRecoveryTimeout = java.time.Duration.ofSeconds(60);
+        private final RedisStoreConfig redis = new RedisStoreConfig();
+        /** Interval at which hot counters (per-minute usage) are pushed to the store. */
+        private java.time.Duration syncInterval = java.time.Duration.ofSeconds(1);
+        /** A key that missed is not asked from the store again within this time. */
+        private java.time.Duration readThrottle = java.time.Duration.ofSeconds(1);
+        /** Per-family switches, effective only when {@code type} is not {@code memory}. */
+        private boolean useCooldowns = true;
+        private boolean useUsage = true;
+        private boolean usePins = true;
+        private boolean useHealth = true;
+        private boolean useSpend = true;
+        public boolean isUseSpend() { return useSpend; }
+        public void setUseSpend(boolean v) { this.useSpend = v; }
+        public boolean isUseHealth() { return useHealth; }
+        public void setUseHealth(boolean v) { this.useHealth = v; }
+        public boolean isUsePins() { return usePins; }
+        public void setUsePins(boolean v) { this.usePins = v; }
+
+        public java.time.Duration getSyncInterval() { return syncInterval; }
+        public void setSyncInterval(java.time.Duration v) { this.syncInterval = v; }
+        public java.time.Duration getReadThrottle() { return readThrottle; }
+        public void setReadThrottle(java.time.Duration v) { this.readThrottle = v; }
+        public boolean isUseCooldowns() { return useCooldowns; }
+        public void setUseCooldowns(boolean v) { this.useCooldowns = v; }
+        public boolean isUseUsage() { return useUsage; }
+        public void setUseUsage(boolean v) { this.useUsage = v; }
+
+        public RedisStoreConfig getRedis() { return redis; }
+
+        public String getType() { return type; }
+        public void setType(String v) { this.type = v; }
+        public String getNamespace() { return namespace; }
+        public void setNamespace(String v) { this.namespace = v; }
+        public java.time.Duration getTimeout() { return timeout; }
+        public void setTimeout(java.time.Duration v) { this.timeout = v; }
+        public int getBreakerFailureThreshold() { return breakerFailureThreshold; }
+        public void setBreakerFailureThreshold(int v) { this.breakerFailureThreshold = v; }
+        public java.time.Duration getBreakerRecoveryTimeout() { return breakerRecoveryTimeout; }
+        public void setBreakerRecoveryTimeout(java.time.Duration v) { this.breakerRecoveryTimeout = v; }
+    }
+
     /** Response cache (LiteLLM {@code cache_params}); off by default. */
     public static class CacheConfig {
         private boolean enabled;
+        /** {@code memory} (default, per instance) or {@code store}: the shared store of {@code llmate.store.*}, common to all instances. */
+        private String type = "memory";
+        /** Entries whose JSON is longer than this are not written to the shared store. */
+        private int maxEntryChars = 4_000_000;
+
+        public String getType() { return type; }
+        public void setType(String v) { this.type = v; }
+        public int getMaxEntryChars() { return maxEntryChars; }
+        public void setMaxEntryChars(int v) { this.maxEntryChars = v; }
         /** {@code default-on}: cache every chat call unless {@code cache.no-cache}; {@code default-off}: only with {@code cache.use=true}. */
         private String mode = "default-on";
         private java.time.Duration ttl = java.time.Duration.ofMinutes(10);
@@ -271,6 +390,15 @@ public class LlmateProperties {
         public void setMaxTokens(Integer v) { this.maxTokens = v; }
     }
 
+    public static class Budget {
+        private double limit;
+        private java.time.Duration period = java.time.Duration.ofDays(1);
+        public double getLimit() { return limit; }
+        public void setLimit(double v) { this.limit = v; }
+        public java.time.Duration getPeriod() { return period; }
+        public void setPeriod(java.time.Duration v) { this.period = v; }
+    }
+
     public static class RoutingConfig {
         /** Provider to use when no other routing matches. */
         private String defaultProvider = "googlegenai";
@@ -284,6 +412,15 @@ public class LlmateProperties {
          * "googlegenai/gemini-2.5-flash-lite").
          */
         private Map<String, String> aliases = new HashMap<>();
+
+        /** Spend caps per provider id ({@code budgets.openai.limit=100}, {@code budgets.openai.period=7d}); LiteLLM {@code provider_budget_config}. */
+        private Map<String, Budget> budgets = new HashMap<>();
+        /** UTC time of day ({@code HH:mm}) the daily rpd / tpd windows reset (LiteLLM {@code daily_reset_time}); default 00:00. */
+        private String dailyResetTime = "00:00";
+        public String getDailyResetTime() { return dailyResetTime; }
+        public void setDailyResetTime(String v) { this.dailyResetTime = v; }
+        public Map<String, Budget> getBudgets() { return budgets; }
+        public void setBudgets(Map<String, Budget> v) { this.budgets = v == null ? new HashMap<>() : v; }
 
         /**
          * Ordered fallback list. Each entry is "provider/model".

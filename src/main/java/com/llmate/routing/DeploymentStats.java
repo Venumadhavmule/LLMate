@@ -20,6 +20,68 @@ public final class DeploymentStats {
     private final Map<String, AtomicInteger> inFlight = new ConcurrentHashMap<>();
     private final Map<String, double[]> latency = new ConcurrentHashMap<>();
 
+    /** Per-minute counters shared with the other instances (LiteLLM {@code global_router:...:rpm|tpm:HH-MM}); null = local only. */
+    private volatile com.llmate.store.TieredCache shared;
+
+    /**
+     * Counts requests and tokens fleet-wide: every {@code begin} / token count also goes to a UTC-minute counter in the
+     * store (pushed every {@code syncInterval}), and {@link #requestsLastMinute} / {@link #tokensLastMinute} answer the larger
+     * of this instance's rolling minute and the fleet's current minute, so limits and the usage-based strategy see every
+     * instance's traffic. A store failure leaves the local counts untouched.
+     */
+    public void useSharedStore(com.llmate.store.SharedStore store, java.time.Duration syncInterval,
+                               java.time.Duration readThrottle) {
+        com.llmate.store.TieredCache old = shared;
+        if (store == null) {
+            shared = null;
+        } else {
+            var c = new com.llmate.store.TieredCache(store, java.time.Duration.ofSeconds(5), readThrottle, clock);
+            c.startFlushing(syncInterval);
+            shared = c;
+        }
+        if (old != null) {
+            old.close();
+        }
+    }
+
+    /** Pushes the queued counters now (normally done every sync interval). */
+    public boolean flushShared() {
+        com.llmate.store.TieredCache sh = shared;
+        return sh == null || sh.flush();
+    }
+
+    private static final java.time.Duration MINUTE_TTL = java.time.Duration.ofSeconds(60);
+
+    /** {@code global_router:{id}:{model}:{kind}:{HH-MM}} for the key {@code id/model} and the current UTC minute. */
+    String usageKey(String key, String kind) {
+        int slash = key.indexOf('/');
+        String id = slash < 0 ? key : key.substring(0, slash);
+        String model = slash < 0 ? "None" : key.substring(slash + 1);
+        java.time.LocalTime t = java.time.Instant.ofEpochMilli(clock.getAsLong()).atZone(java.time.ZoneOffset.UTC).toLocalTime();
+        return String.format("global_router:%s:%s:%s:%02d-%02d", id, model, kind, t.getHour(), t.getMinute());
+    }
+
+    private void share(String key, String kind, double n) {
+        com.llmate.store.TieredCache sh = shared;
+        if (sh != null && n != 0) {
+            sh.queueIncrement(usageKey(key, kind), n, MINUTE_TTL);
+        }
+    }
+
+    private long fleet(String key, String kind) {
+        com.llmate.store.TieredCache sh = shared;
+        if (sh == null) {
+            return 0;
+        }
+        String k = usageKey(key, kind);
+        String v = sh.getMany(java.util.List.of(k)).get(k);
+        try {
+            return v == null ? 0 : (long) Double.parseDouble(v);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
     public DeploymentStats() {
         this(System::currentTimeMillis);
     }
@@ -30,6 +92,8 @@ public final class DeploymentStats {
 
     public void begin(String key) {
         record(requests, key, 1);
+        addDailyRequest(key);
+        share(key, "rpm", 1);
         inFlight.computeIfAbsent(key, k -> new AtomicInteger()).incrementAndGet();
     }
 
@@ -49,6 +113,7 @@ public final class DeploymentStats {
     public void addTokens(String key, int n) {
         if (n > 0) {
             record(tokens, key, n);
+            share(key, "tpm", n);
         }
     }
 
@@ -59,9 +124,11 @@ public final class DeploymentStats {
     public final class Reservation {
         private final ArrayDeque<long[]> queue;
         private final long[] entry;
+        private final String key;
         private boolean settled;
 
-        private Reservation(ArrayDeque<long[]> queue, long[] entry) {
+        private Reservation(String key, ArrayDeque<long[]> queue, long[] entry) {
+            this.key = key;
             this.queue = queue;
             this.entry = entry;
         }
@@ -71,7 +138,9 @@ public final class DeploymentStats {
             synchronized (queue) {
                 if (!settled) {
                     settled = true;
+                    long before = entry[1];
                     entry[1] = Math.max(0, actualTokens);
+                    share(key, "tpm", entry[1] - before);
                 }
             }
         }
@@ -84,15 +153,81 @@ public final class DeploymentStats {
         synchronized (q) {
             q.addLast(e);
         }
-        return new Reservation(q, e);
+        share(key, "tpm", e[1]);
+        return new Reservation(key, q, e);
+    }
+
+    private final Map<String, ArrayDeque<long[]>> inTokens = new ConcurrentHashMap<>();
+    private final Map<String, ArrayDeque<long[]>> outTokens = new ConcurrentHashMap<>();
+    /** key to {day index, requests, tokens} of the current day window. */
+    private final Map<String, long[]> daily = new ConcurrentHashMap<>();
+    private volatile long dailyResetOffsetMs;
+
+    /** The daily window starts at this UTC time of day (LiteLLM {@code daily_reset_time}); default midnight. */
+    public void setDailyResetOffset(java.time.Duration offset) {
+        this.dailyResetOffsetMs = offset == null ? 0 : offset.toMillis();
+    }
+
+    private long[] today(String key) {
+        long day = Math.floorDiv(clock.getAsLong() - dailyResetOffsetMs, 86_400_000L);
+        return daily.compute(key, (k, cur) -> cur == null || cur[0] != day ? new long[] { day, 0, 0 } : cur);
+    }
+
+    /** Counts one request in the daily window of {@code key} (rpd). */
+    public void addDailyRequest(String key) {
+        synchronized (daily) {
+            today(key)[1]++;
+        }
+    }
+
+    /**
+     * Records the input (prompt minus cached tokens, LiteLLM itpm) and output tokens of a finished call in the minute
+     * windows, and the total in the daily window (tpd).
+     */
+    public void addUsage(String key, com.llmate.model.LlmUsage u) {
+        if (u == null) {
+            return;
+        }
+        long in = Math.max(0, u.getPromptTokens() - u.getCachedTokens());
+        if (in > 0) {
+            record(inTokens, key, in);
+        }
+        if (u.getCompletionTokens() > 0) {
+            record(outTokens, key, u.getCompletionTokens());
+        }
+        if (u.getTotalTokens() > 0) {
+            synchronized (daily) {
+                today(key)[2] += u.getTotalTokens();
+            }
+        }
+    }
+
+    public long inputTokensLastMinute(String key) {
+        return sum(inTokens, key);
+    }
+
+    public long outputTokensLastMinute(String key) {
+        return sum(outTokens, key);
+    }
+
+    public long requestsToday(String key) {
+        synchronized (daily) {
+            return today(key)[1];
+        }
+    }
+
+    public long tokensToday(String key) {
+        synchronized (daily) {
+            return today(key)[2];
+        }
     }
 
     public int requestsLastMinute(String key) {
-        return (int) sum(requests, key);
+        return (int) Math.max(sum(requests, key), fleet(key, "rpm"));
     }
 
     public long tokensLastMinute(String key) {
-        return sum(tokens, key);
+        return Math.max(sum(tokens, key), fleet(key, "tpm"));
     }
 
     private void record(Map<String, ArrayDeque<long[]>> m, String key, long v) {

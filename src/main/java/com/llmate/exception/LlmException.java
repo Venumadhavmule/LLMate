@@ -37,7 +37,7 @@ public class LlmException extends RuntimeException {
         return switch (errorCode) {
             case LLM_AUTH_FAILED -> LlmFailureKind.AUTHENTICATION;
             case LLM_PERMISSION_DENIED -> LlmFailureKind.PERMISSION_DENIED;
-            case LLM_RATE_LIMIT -> LlmFailureKind.RATE_LIMIT;
+            case LLM_RATE_LIMIT, LLM_BUDGET_EXCEEDED -> LlmFailureKind.RATE_LIMIT;
             case LLM_BAD_REQUEST -> LlmFailureKind.BAD_REQUEST;
             case LLM_CONTEXT_WINDOW -> LlmFailureKind.CONTEXT_WINDOW_EXCEEDED;
             case LLM_CONTENT_POLICY -> LlmFailureKind.CONTENT_POLICY;

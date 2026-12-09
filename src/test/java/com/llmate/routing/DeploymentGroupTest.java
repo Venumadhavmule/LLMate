@@ -707,6 +707,29 @@ class DeploymentGroupTest {
     }
 
     @Test
+    void sessionPinsAreSharedBetweenInstancesThroughTheStore() {
+        var store = new com.llmate.store.InMemorySharedStore(System::currentTimeMillis);
+        double[] r = {0.9};
+        LlmRouter[] routers = new LlmRouter[2];
+        for (int i = 0; i < 2; i++) {
+            LlmateProperties props = new LlmateProperties();
+            props.getRouting().setAffinityEnabled(true);
+            props.getRouting().setAffinityTtl(java.time.Duration.ofSeconds(60));
+            props.setModelList(new ArrayList<>(List.of(entry("g", "m-a", 1), entry("g", "m-b", 1))));
+            ProviderRegistry registry = new ProviderRegistry(List.of());
+            DeploymentRegistry dr = new DeploymentRegistry(props, registry, List.of(new FakeFactory()), () -> r[0]);
+            dr.useSharedPins(store);
+            routers[i] = new LlmRouter(registry, props, dr);
+        }
+        com.llmate.model.LlmChatRequest req = com.llmate.model.LlmChatRequest.builder().model("g").userMessage("hi")
+                .providerOptions(Map.of("session_id", "s1")).build();
+        assertThat(routers[0].resolve(req).describe()).isEqualTo("g-2/m-b");
+        assertThat(store.get("pin:g:s1")).contains("g-2/m-b");
+        r[0] = 0.1;                                            // instance B alone would pick m-a
+        assertThat(routers[1].resolve(req).describe()).isEqualTo("g-2/m-b");
+    }
+
+    @Test
     void aSaturatedPinnedDeploymentIsNotReused() {
         LlmateProperties props = new LlmateProperties();
         props.getRouting().setAffinityEnabled(true);

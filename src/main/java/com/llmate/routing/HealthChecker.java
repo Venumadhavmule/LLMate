@@ -67,10 +67,82 @@ public final class HealthChecker implements AutoCloseable {
         return interval;
     }
 
+    private volatile com.llmate.store.SharedStore store;
+    private final String instanceId = java.util.UUID.randomUUID().toString();
+    private final java.util.function.LongSupplier clock = System::currentTimeMillis;
+
+    /**
+     * One instance per interval probes (the holder of {@code health:probe-lock}) and writes {@code health:{id}};
+     * the others read those results instead of probing. A store failure makes this instance probe on its own.
+     */
+    public void useSharedStore(com.llmate.store.SharedStore store) {
+        this.store = store;
+    }
+
+    private static String healthKey(String id) {
+        return "health:" + id;
+    }
+
+    private boolean isLeader() {
+        com.llmate.store.SharedStore st = store;
+        if (st == null) {
+            return true;
+        }
+        try {
+            return st.setIfAbsent("health:probe-lock", instanceId, Duration.ofMillis(interval.toMillis() * 9 / 10));
+        } catch (RuntimeException e) {
+            return true;
+        }
+    }
+
+    private void publish(Result r) {
+        com.llmate.store.SharedStore st = store;
+        if (st == null) {
+            return;
+        }
+        try {
+            String json = "{\"healthy\":" + r.healthy() + ",\"checkedAt\":" + r.checkedAtMillis() + ",\"error\":"
+                    + (r.error() == null ? "null" : "\"" + r.error().replace("\\", "\\\\").replace("\"", "\\\"") + "\"") + "}";
+            st.set(healthKey(r.id()), json, ttl);
+        } catch (RuntimeException e) {
+            log.debug("LLMate: health result not written to the shared store: {}", e.toString());
+        }
+    }
+
+    /** Takes over the results the probing instance published; false when the store could not be read. */
+    private boolean readShared(List<LlmProviderAdapter> targets) {
+        try {
+            var keys = targets.stream().map(a -> healthKey(a.providerId())).toList();
+            Map<String, String> found = store.getMany(keys);
+            var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+            for (LlmProviderAdapter a : targets) {
+                String json = found.get(healthKey(a.providerId()));
+                if (json == null) {
+                    continue;
+                }
+                var n = mapper.readTree(json);
+                long at = n.path("checkedAt").asLong();
+                boolean ok = n.path("healthy").asBoolean(true);
+                String err = n.path("error").isNull() ? null : n.path("error").asText();
+                results.put(a.providerId(), new Result(a.providerId(), ok, at, err));
+                Duration left = ttl.minusMillis(Math.max(0, clock.getAsLong() - at));
+                if (!left.isNegative() && !left.isZero()) {
+                    cooldowns.markProviderHealth(a.providerId(), ok, left);
+                }
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     /** One pass over every adapter not skipped: probes run concurrently, each bounded by a timeout. Public for tests. */
     public void runOnce() {
         List<LlmProviderAdapter> targets = registry.all().stream().filter(a -> !skip.test(a.providerId())).toList();
         if (targets.isEmpty()) {
+            return;
+        }
+        if (!isLeader() && readShared(targets)) {
             return;
         }
         java.util.concurrent.ExecutorService pool = Executors.newFixedThreadPool(Math.min(8, targets.size()), r -> {
@@ -99,7 +171,9 @@ public final class HealthChecker implements AutoCloseable {
                 } catch (java.util.concurrent.ExecutionException e) {
                     error = String.valueOf(e.getCause());
                 }
-                results.put(id, new Result(id, ok, System.currentTimeMillis(), error));
+                Result res = new Result(id, ok, clock.getAsLong(), error);
+                results.put(id, res);
+                publish(res);
                 cooldowns.markProviderHealth(id, ok, ttl);
                 if (!ok) {
                     log.warn("LLMate health check: provider '{}' is unhealthy ({})", id, error);
