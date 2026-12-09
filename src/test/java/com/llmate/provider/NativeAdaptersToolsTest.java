@@ -50,6 +50,17 @@ class NativeAdaptersToolsTest {
     }
 
     @Test
+    void anthropicSendsHttpHeadersOption() throws Exception {
+        var adapter = new AnthropicProviderAdapter(new Deployment("a", "g", "anthropic", "claude-x", "k", "http://localhost:1", 1));
+        Method m = adapter.getClass().getDeclaredMethod("buildPrompt", LlmChatRequest.class);
+        m.setAccessible(true);
+        var req = LlmChatRequest.builder().model("claude-x").userMessage("hi")
+                .providerOptions(Map.of("http_headers", Map.of("x-session-affinity", "s1"))).build();
+        var opts = (org.springframework.ai.anthropic.AnthropicChatOptions) ((Prompt) m.invoke(adapter, req)).getOptions();
+        assertThat(opts.getHttpHeaders()).containsEntry("x-session-affinity", "s1");
+    }
+
+    @Test
     void mistral() throws Exception {
         check(new MistralProviderAdapter(new Deployment("a", "g", "mistral", "mistral-x", "k", "http://localhost:1", 1)));
     }

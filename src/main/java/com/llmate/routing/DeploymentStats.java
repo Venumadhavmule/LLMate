@@ -159,6 +159,13 @@ public final class DeploymentStats {
             this.entry = entry;
         }
 
+        /** Keeps the estimate as the actual count (a success that reported no usage); only the first call counts. */
+        public void keep() {
+            synchronized (queue) {
+                settled = true;
+            }
+        }
+
         /** Replaces the estimate by {@code actualTokens}; only the first call counts. */
         public void settle(long actualTokens) {
             synchronized (queue) {

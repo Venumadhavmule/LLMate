@@ -46,13 +46,14 @@ public class DeploymentRegistry {
     private final Budgets budgets = new Budgets(System::currentTimeMillis);
     private final Map<String, Integer> maxOutputTokens = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, Integer> maxInputTokens = new java.util.concurrent.ConcurrentHashMap<>();
-    /** Deployment id to {vision, tools, json} overrides of the catalogue flags (null entry = not overridden). */
+    /** Deployment id to {vision, tools, json, audioInput, reasoning} overrides of the catalogue flags (null entry = not overridden). */
     private final Map<String, Boolean[]> capabilityOverrides = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, String> modelInfoKeys = new java.util.concurrent.ConcurrentHashMap<>();
     /** Deployment id to the capabilities it serves, when {@code supported-endpoints} is configured. */
     private final Map<String, Set<com.llmate.model.LlmCapability>> endpoints = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, Boolean> dropParams = new java.util.concurrent.ConcurrentHashMap<>();
     /** Deployment ids configured with {@code supports-assistant-prefill: false}. */
+    private final Map<String, String> affinityHeaders = new java.util.concurrent.ConcurrentHashMap<>();
     private final Set<String> noAssistantPrefill = java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** Deployment id (lower case) to {@code max-batch-size}. */
     private final Map<String, Integer> maxBatchSize = new java.util.concurrent.ConcurrentHashMap<>();
@@ -155,7 +156,9 @@ public class DeploymentRegistry {
     public DeploymentRegistry(LlmateProperties props, ProviderRegistry providers, List<ProviderClientFactory> factories,
                               DoubleSupplier random) {
         this.random = random;
-        this.catalog = ModelCatalog.load(props.getRouting().isModelCatalogEnabled(), props.getRouting().getModelCatalogFile());
+        ModelCatalog loaded = ModelCatalog.load(props.getRouting().isModelCatalogEnabled(), props.getRouting().getModelCatalogFile());
+        // a refreshed catalogue is private to this registry; the bundled one is shared
+        this.catalog = props.getRouting().getModelCatalogUrl() == null ? loaded : loaded.copy();
         this.affinityEnabled = props.getRouting().isAffinityEnabled();
         this.promptCacheAffinity = props.getRouting().isPromptCacheAffinity();
         this.tenantAffinity = props.getRouting().isTenantAffinity();
@@ -202,6 +205,14 @@ public class DeploymentRegistry {
             }
             budgets.set("provider:" + p, new Budgets.Limit(b.getLimit(), b.getPeriod()));
         });
+        for (var kind : List.of(Map.entry("tag", props.getRouting().getTagBudgets()), Map.entry("tenant", props.getRouting().getTenantBudgets()))) {
+            kind.getValue().forEach((n, b) -> {
+                if (!(b.getLimit() > 0) || b.getPeriod() == null || b.getPeriod().isZero() || b.getPeriod().isNegative()) {
+                    throw new IllegalStateException("llmate.routing." + kind.getKey() + "-budgets." + n + ": 'limit' and 'period' must be > 0");
+                }
+                budgets.set(kind.getKey() + ":" + n, new Budgets.Limit(b.getLimit(), b.getPeriod()));
+            });
+        }
         providers.all().stream().map(LlmProviderAdapter::providerId)
                 .sorted().forEach(id -> implicit.add(Deployment.wildcard(id.toLowerCase(Locale.ROOT))));
         this.providers = providers;
@@ -360,6 +371,7 @@ public class DeploymentRegistry {
                 .cooldownTime(e.getCooldownTime())
                 .tags(e.getTags().stream().filter(t -> t != null && !t.isBlank())
                         .map(t -> t.trim().toLowerCase(Locale.ROOT)).collect(java.util.stream.Collectors.toSet()))
+                .options(providerOptions(e))
                 .build();
         java.time.Duration hardLimit = e.getTimeout() != null && !e.getTimeout().isNegative() && !e.getTimeout().isZero()
                 ? e.getTimeout() : null;
@@ -458,8 +470,10 @@ public class DeploymentRegistry {
             }
             maxOutputTokens.put(id, e.getMaxOutputTokens());
         }
-        if (e.getSupportsVision() != null || e.getSupportsTools() != null || e.getSupportsJson() != null) {
-            capabilityOverrides.put(id, new Boolean[] {e.getSupportsVision(), e.getSupportsTools(), e.getSupportsJson()});
+        if (e.getSupportsVision() != null || e.getSupportsTools() != null || e.getSupportsJson() != null
+                || e.getSupportsAudioInput() != null || e.getSupportsReasoning() != null) {
+            capabilityOverrides.put(id, new Boolean[] {e.getSupportsVision(), e.getSupportsTools(), e.getSupportsJson(),
+                    e.getSupportsAudioInput(), e.getSupportsReasoning()});
         }
         if (e.getModelInfoKey() != null && !e.getModelInfoKey().isBlank()) {
             if (catalog.find(null, e.getModelInfoKey()).isEmpty()) {
@@ -484,6 +498,9 @@ public class DeploymentRegistry {
                 throw new IllegalStateException(where + ": 'max-batch-size' must be > 0");
             }
             maxBatchSize.put(id.toLowerCase(Locale.ROOT), e.getMaxBatchSize());
+        }
+        if (e.getProviderAffinityHeader() != null && !e.getProviderAffinityHeader().isBlank()) {
+            affinityHeaders.put(id.toLowerCase(Locale.ROOT), e.getProviderAffinityHeader().trim());
         }
         if (Boolean.FALSE.equals(e.getSupportsAssistantPrefill())) {
             noAssistantPrefill.add(id.toLowerCase(Locale.ROOT));
@@ -519,6 +536,11 @@ public class DeploymentRegistry {
     /** The deployment's own {@code drop-params}, or null when unset (router default applies). */
     public Boolean dropParamsOf(String id) {
         return id == null ? null : dropParams.get(id.toLowerCase(Locale.ROOT));
+    }
+
+    /** The deployment's {@code provider-affinity-header} name, or null. */
+    public String affinityHeaderOf(String deploymentId) {
+        return deploymentId == null ? null : affinityHeaders.get(deploymentId.toLowerCase(Locale.ROOT));
     }
 
     /** False when the deployment is configured with {@code supports-assistant-prefill: false}; other targets (and unset) may take a prefix. */
@@ -1288,6 +1310,17 @@ public class DeploymentRegistry {
         return info(d).map(ModelCatalog.Info::blendedCost).orElse(Double.MAX_VALUE);
     }
 
+    private static Map<String, String> providerOptions(LlmateProperties.ModelEntry e) {
+        Map<String, String> o = new java.util.HashMap<>();
+        if (e.getApiVersion() != null && !e.getApiVersion().isBlank()) {
+            o.put(Deployment.API_VERSION, e.getApiVersion().trim());
+        }
+        if (e.getOrganization() != null && !e.getOrganization().isBlank()) {
+            o.put(Deployment.ORGANIZATION, e.getOrganization().trim());
+        }
+        return o;
+    }
+
     /** Catalogue entry of a deployment: its {@code model-info-key} if set, else {@code providerType/model}. */
     public Optional<ModelCatalog.Info> info(Deployment d) {
         String key = modelInfoKeys.get(d.id());
@@ -1301,7 +1334,7 @@ public class DeploymentRegistry {
         return Optional.of(new ModelCatalog.Info(i.maxInputTokens(), i.inCost(), i.outCost(), i.mode(),
                 o[0] != null ? o[0] : i.vision(), o[1] != null ? o[1] : i.tools(), o[2] != null ? o[2] : i.json(),
                 i.cacheReadCost(), i.cacheWriteCost(), i.tierTokens(), i.inCostAbove(), i.outCostAbove(),
-                i.cacheReadCostAbove(), i.cacheWriteCostAbove(), i.imageCost(), i.charCost(), i.imageCostBySize(), i.reasoning(), i.secondCost()));
+                i.cacheReadCostAbove(), i.cacheWriteCostAbove(), i.imageCost(), i.charCost(), i.imageCostBySize(), o[4] != null ? o[4] : i.reasoning(), i.secondCost(), o[3] != null ? o[3] : i.audioInput()));
     }
 
     /** Context window configured on the deployment a resolution points to, or null. */

@@ -20,6 +20,19 @@ public class ProviderInfoDto {
     private boolean available;
     /** Targets of this provider currently cooling down (key to remaining ms); empty when cooldowns are off. */
     private java.util.Map<String, Long> coolingDown = java.util.Map.of();
+    /** Spend window of this provider's budget ({@code limit, period, spent, remaining}); absent without a budget. */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private java.util.Map<String, Object> budget;
+
+    public ProviderInfoDto(String providerId, String displayName, Set<LlmCapability> capabilities, boolean available,
+                           java.util.Map<String, Long> coolingDown) {
+        this(providerId, displayName, capabilities, available, coolingDown, null);
+    }
+
+    public ProviderInfoDto withBudget(java.util.Map<String, Object> budget) {
+        this.budget = budget;
+        return this;
+    }
 
     public static ProviderInfoDto from(LlmProviderAdapter a) {
         return new ProviderInfoDto(

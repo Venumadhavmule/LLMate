@@ -32,6 +32,39 @@ class CapabilityCheckTest {
     }
 
     @Test
+    void audioNeedsAModelThatIsNotKnownToLackIt() {
+        var r = LlmChatRequest.builder().model("m").message(new LlmMessage(MessageRole.USER, "x", null, null, null,
+                List.of("data:audio/wav;base64,AAAA"))).build();
+        var no = new ModelCatalog.Info(1000, null, null, "chat", true, true, true, null, null, null, null, null,
+                null, null, null, null, null, null, null, false);
+        assertThat(CapabilityCheck.missing(r, no)).containsExactly("audio");
+        assertThat(CapabilityCheck.drop(r, List.of("audio")).getMessages().get(0).hasAudio()).isFalse();
+        // unknown flag and unknown model are allowed
+        assertThat(CapabilityCheck.missing(r, new ModelCatalog.Info(1000, null, null, "chat", true, true, true))).isEmpty();
+        assertThat(CapabilityCheck.missing(r, null)).isEmpty();
+    }
+
+    @Test
+    void inputAudioPartBecomesADataUrlOnTheMessage() throws Exception {
+        var dto = new com.fasterxml.jackson.databind.ObjectMapper().readValue(
+                "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"},"
+                        + "{\"type\":\"input_audio\",\"input_audio\":{\"data\":\"QUJD\",\"format\":\"mp3\"}}]}",
+                com.llmate.dto.ChatMessageDto.class);
+        LlmMessage m = dto.toModel();
+        assertThat(m.getContent()).isEqualTo("hi");
+        assertThat(m.getAudio()).containsExactly("data:audio/mpeg;base64,QUJD");
+    }
+
+    @Test
+    void audioClipReachesTheSpringMessageAsMedia() {
+        var r = LlmChatRequest.builder().model("m").message(new LlmMessage(MessageRole.USER, "x", null, null, null,
+                List.of("data:audio/wav;base64,QUJD"))).build();
+        var msg = (org.springframework.ai.chat.messages.UserMessage) com.llmate.provider.OpenAiChatSupport.messages(r).get(0);
+        assertThat(msg.getMedia()).hasSize(1);
+        assertThat(msg.getMedia().get(0).getMimeType().toString()).isEqualTo("audio/wav");
+    }
+
+    @Test
     void reasoningEffortNeedsAModelThatIsNotKnownToLackIt() {
         var r = LlmChatRequest.builder().model("m").message(new LlmMessage(MessageRole.USER, "x", null, null, null))
                 .reasoningEffort("high").build();
@@ -188,5 +221,26 @@ class CapabilityCheckTest {
         var dr = new DeploymentRegistry(props, registry, List.of(f), () -> 0.0);
         var info = dr.info(dr.deployments("g").get(0)).orElseThrow();
         assertThat(info.vision()).isTrue();
+    }
+
+    @Test
+    void audioAndReasoningFlagsOverrideTheCatalogue() {
+        var props = new com.llmate.config.LlmateProperties();
+        var e = new com.llmate.config.LlmateProperties.ModelEntry();
+        e.setName("g");
+        e.setModel("gpt-3.5-turbo");
+        e.setBaseUrl("http://x");
+        e.setSupportsAudioInput(false);
+        e.setSupportsReasoning(false);
+        props.setModelList(new java.util.ArrayList<>(List.of(e)));
+        var registry = new com.llmate.provider.ProviderRegistry(List.of());
+        com.llmate.provider.ProviderClientFactory f = new com.llmate.provider.ProviderClientFactory() {
+            public String providerType() { return "openai-compatible"; }
+            public com.llmate.provider.LlmProviderAdapter create(Deployment d) { return new FakeAdapter(d.id()); }
+        };
+        var dr = new DeploymentRegistry(props, registry, List.of(f), () -> 0.0);
+        var info = dr.info(dr.deployments("g").get(0)).orElseThrow();
+        assertThat(info.audioInput()).isFalse();
+        assertThat(info.reasoning()).isFalse();
     }
 }

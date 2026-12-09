@@ -29,7 +29,7 @@ public final class Budgets {
         this.spend = new TieredCache(null, Duration.ofSeconds(5), Duration.ofSeconds(1), clock);
     }
 
-    /** Names are {@code provider:<id>} or {@code deployment:<id>}, lower case. */
+    /** Names are {@code provider:<id>}, {@code deployment:<id>}, {@code tag:<t>} or {@code tenant:<id>}, lower case. */
     public void set(String name, Limit limit) {
         limits.put(name.toLowerCase(Locale.ROOT), limit);
     }
@@ -72,6 +72,39 @@ public final class Budgets {
                 spend.queueIncrement(key(name, l), cost, l.period());
             }
         }
+    }
+
+    /** Adds {@code cost} to the windows of the given names ({@code tag:<t>}, {@code tenant:<id>}); names without a budget are ignored. */
+    public void recordNames(List<String> names, double cost) {
+        if (cost <= 0 || limits.isEmpty()) {
+            return;
+        }
+        for (String name : names) {
+            Limit l = limits.get(name.toLowerCase(Locale.ROOT));
+            if (l != null) {
+                spend.queueIncrement(key(name.toLowerCase(Locale.ROOT), l), cost, l.period());
+            }
+        }
+    }
+
+    /** The first of {@code names} whose budget is used up, or null. */
+    public String firstOver(List<String> names) {
+        for (String name : names) {
+            if (isOver(name)) {
+                return name;
+            }
+        }
+        return null;
+    }
+
+    /** Budget names of a request: {@code tenant:<id>} and one {@code tag:<t>} per tag. */
+    public static List<String> requestNames(String tenant, java.util.Collection<String> tags) {
+        List<String> out = new java.util.ArrayList<>();
+        if (tenant != null && !tenant.isBlank()) {
+            out.add("tenant:" + tenant.trim());
+        }
+        tags.forEach(t -> out.add("tag:" + t));
+        return out;
     }
 
     private static List<String> names(String providerId, String deploymentId) {

@@ -20,6 +20,12 @@ public class LlmMessage {
     private String toolCallId;
     /** Image URLs (http or data:) attached to a user message. */
     private List<String> images;
+    /** Audio clips attached to a user message, as {@code data:audio/<format>;base64,...} URLs. */
+    private List<String> audio;
+
+    public LlmMessage(MessageRole role, String content, List<LlmToolCall> toolCalls, String toolCallId, List<String> images) {
+        this(role, content, toolCalls, toolCallId, images, null);
+    }
 
     public LlmMessage(MessageRole role, String content) {
         this(role, content, null, null, null);
@@ -31,6 +37,10 @@ public class LlmMessage {
 
     public boolean hasImages() {
         return images != null && !images.isEmpty();
+    }
+
+    public boolean hasAudio() {
+        return audio != null && !audio.isEmpty();
     }
 
     public static LlmMessage system(String content) {

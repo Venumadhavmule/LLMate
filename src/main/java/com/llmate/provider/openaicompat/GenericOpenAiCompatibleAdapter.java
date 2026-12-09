@@ -24,10 +24,31 @@ public class GenericOpenAiCompatibleAdapter extends OpenAiCompatibleProviderAdap
   }
 
   public GenericOpenAiCompatibleAdapter(Deployment d, java.time.Duration httpTimeout) {
-    super(d.apiKey(), d.baseUrl(), httpTimeout);
+    this(d, httpTimeout, false);
+  }
+
+  GenericOpenAiCompatibleAdapter(Deployment d, java.time.Duration httpTimeout, boolean azure) {
+    super(d.apiKey(), d.baseUrl(), httpTimeout, customizer(d, azure));
     this.id = d.id();
     this.baseUrl = d.baseUrl();
     this.apiKey = d.apiKey();
+  }
+
+  /** Organization header, and for {@code azure-openai} the Azure endpoint style with its service version. */
+  static java.util.function.Consumer<org.springframework.ai.openai.OpenAiChatOptions.Builder> customizer(Deployment d, boolean azure) {
+    return opts -> {
+      String org = d.options().get(Deployment.ORGANIZATION);
+      if (org != null) {
+        opts.organizationId(org);
+      }
+      if (azure) {
+        opts.azure(true).deploymentName(d.model());
+        String v = d.options().get(Deployment.API_VERSION);
+        if (v != null) {
+          opts.azureOpenAIServiceVersion(com.openai.azure.AzureOpenAIServiceVersion.fromString(v));
+        }
+      }
+    };
   }
 
   /** Health probe: {@code GET {base-url}/models} (see {@link com.llmate.provider.ModelsProbe}). */
@@ -67,6 +88,25 @@ public class GenericOpenAiCompatibleAdapter extends OpenAiCompatibleProviderAdap
     @Override
     public LlmProviderAdapter create(Deployment deployment, java.time.Duration httpTimeout) {
       return new GenericOpenAiCompatibleAdapter(deployment, httpTimeout);
+    }
+  }
+
+  /** Factory for provider type {@code azure-openai}: the OpenAI chat API of an Azure resource ({@code api-version}, deployment name = model). */
+  @Component
+  public static class AzureFactory implements ProviderClientFactory {
+    @Override
+    public String providerType() {
+      return "azure-openai";
+    }
+
+    @Override
+    public LlmProviderAdapter create(Deployment deployment) {
+      return new GenericOpenAiCompatibleAdapter(deployment, null, true);
+    }
+
+    @Override
+    public LlmProviderAdapter create(Deployment deployment, java.time.Duration httpTimeout) {
+      return new GenericOpenAiCompatibleAdapter(deployment, httpTimeout, true);
     }
   }
 }

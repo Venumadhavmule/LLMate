@@ -114,6 +114,7 @@ public class LlmGateway {
     private volatile com.llmate.cache.ResponseCache<LlmImageResponse> imageCache;
     private volatile com.llmate.cache.ResponseCache<LlmTtsResponse> ttsCache;
     private com.llmate.routing.HealthChecker healthChecker;
+    private com.llmate.routing.ModelCatalogRefresher catalogRefresher;
 
     /**
      * With {@code llmate.cache.type=store} the response caches live in the shared store (Redis...) instead of the process,
@@ -243,6 +244,12 @@ public class LlmGateway {
             healthChecker.chatProbeModels(id -> router.deployments().byId(id).map(ProviderResolution::resolvedModel).orElse(null));
             healthChecker.start();
         }
+        String catalogUrl = props.getRouting().getModelCatalogUrl();
+        if (catalogUrl != null && !catalogUrl.isBlank() && props.getRouting().isModelCatalogEnabled()) {
+            catalogRefresher = new com.llmate.routing.ModelCatalogRefresher(router.deployments().catalog(), catalogUrl,
+                    props.getRouting().getModelCatalogRefreshInterval());
+            catalogRefresher.start();
+        }
         this.contextWindow = new ContextWindowCheck(props.getRouting().getMaxInputTokens(),
                 props.getRouting().getContextWindowTolerance(), router.deployments().catalog());
 
@@ -300,7 +307,7 @@ public class LlmGateway {
         if (served == null || usage == null) {
             return null;
         }
-        var c = CostCalculator.of(router.deployments().price(served).orElse(null), usage);
+        var c = adjusted(served.resolvedProvider(), CostCalculator.of(router.deployments().price(served).orElse(null), usage));
         return c == null ? null : c.total();
     }
 
@@ -373,6 +380,9 @@ public class LlmGateway {
     void stopHealthChecker() {
         if (healthChecker != null) {
             healthChecker.close();
+        }
+        if (catalogRefresher != null) {
+            catalogRefresher.close();
         }
     }
 
@@ -630,6 +640,7 @@ public class LlmGateway {
         }
 
         // 2. Route to a concrete provider + model (waits in the group's queue first when it is enabled)
+        checkRequestBudget(processed);
         router.admit(processed);
         ProviderResolution primary = capablePrimary(processed, router.resolve(processed));
         List<String> keys = router.lookupKeys(processed, primary);
@@ -703,7 +714,7 @@ public class LlmGateway {
         result.setFallbackDepth(st.fallbackDepth);
         result.setRetries(st.retries);
         result.setAttempted(List.copyOf(st.attempted));
-        result.setCost(costOf(served, result, processed.getTenantId()));
+        result.setCost(costOf(served, result, processed));
         result.setModelGroup(st.group);
         result.setDurationMs(duration);
         if (withDetails && pickCandidates != null && !pickCandidates.isEmpty()) {
@@ -790,7 +801,7 @@ public class LlmGateway {
             return null;
         }
         var r = new ProviderResolution(null, servedBy.substring(0, slash), servedBy.substring(slash + 1));
-        return CostCalculator.of(router.deployments().price(r).orElse(null), usage);
+        return adjusted(r.resolvedProvider(), CostCalculator.of(router.deployments().price(r).orElse(null), usage));
     }
 
     /** Cost of {@code n} generated images at the per-image price of the target behind {@code servedBy}; null when unpriced. */
@@ -820,18 +831,61 @@ public class LlmGateway {
         }
         var r = new ProviderResolution(null, servedBy.substring(0, slash), servedBy.substring(slash + 1));
         Double p = infoOf(r).map(price).orElse(null);
-        return p == null ? null : p * units / perUnits;
+        return p == null ? null : p * units / perUnits * costFactor(r.resolvedProvider());
+    }
+
+    private double costFactor(String provider) {
+        var adj = props.getRouting().getCostAdjustments();
+        var a = adj.getOrDefault(provider, adj.get("global"));
+        return a == null ? 1d : CostCalculator.factor(a.getDiscount(), a.getMargin());
+    }
+
+    /** Applies the configured discount and margin of the provider (or {@code global}) to a computed cost. */
+    private CostCalculator.Cost adjusted(String provider, CostCalculator.Cost c) {
+        double f = costFactor(provider);
+        return c == null || f == 1d ? c : c.scaled(f);
     }
 
     /** Cost of a response from the price of the deployment / model that served it; null when unpriced. */
-    private Double costOf(ProviderResolution served, LlmChatResponse r, String tenant) {
-        var c = CostCalculator.of(router.deployments().price(served).orElse(null), r.getUsage());
+    private Double costOf(ProviderResolution served, LlmChatResponse r, LlmChatRequest request) {
+        String tenant = request.getTenantId();
+        var c = adjusted(served.resolvedProvider(), CostCalculator.of(router.deployments().price(served).orElse(null), r.getUsage()));
         if (c == null) {
             return null;
         }
         metrics.cost(served.resolvedProvider(), served.resolvedModel(), c.total(), tenant);
         recordSpend(served, c.total());
+        recordRequestSpend(request, c.total());
         return c.total();
+    }
+
+    /** Adds the cost of a non-chat call (embedding, image, speech) to the budget windows of the target behind {@code servedBy}. */
+    public void recordSpendOfServed(String servedBy, Double cost) {
+        int slash = servedBy == null ? -1 : servedBy.indexOf('/');
+        if (cost == null || cost <= 0 || slash < 0) {
+            return;
+        }
+        recordSpend(new ProviderResolution(null, servedBy.substring(0, slash), servedBy.substring(slash + 1)), cost);
+    }
+
+    /** Adds the cost to the tenant and tag windows of the request. */
+    private void recordRequestSpend(LlmChatRequest request, double cost) {
+        var b = router.deployments().budgets();
+        if (!b.isEmpty()) {
+            b.recordNames(com.llmate.routing.Budgets.requestNames(request.getTenantId(), router.effectiveTags(request)), cost);
+        }
+    }
+
+    /** A request whose tenant or tag budget is used up is refused (429) before it is routed. */
+    private void checkRequestBudget(LlmChatRequest request) {
+        var b = router.deployments().budgets();
+        if (b.isEmpty()) {
+            return;
+        }
+        String over = b.firstOver(com.llmate.routing.Budgets.requestNames(request.getTenantId(), router.effectiveTags(request)));
+        if (over != null) {
+            throw new com.llmate.exception.LlmBudgetExceededException("Budget exceeded for " + over);
+        }
     }
 
     /** Adds the cost of a served call to the budget windows of its provider and deployment. */
@@ -952,6 +1006,24 @@ public class LlmGateway {
     }
 
     /** {@code routing.capability-check}: refuse a target that lacks a capability the request needs. */
+    /** Forwards the session id upstream as the deployment's {@code provider-affinity-header}, through {@code http_headers}. */
+    private LlmChatRequest affinityHeader(LlmChatRequest routed, ProviderResolution target) {
+        String name = router.deployments().affinityHeaderOf(target.resolvedProvider());
+        String session = name == null ? null : LlmRouter.sessionId(routed);
+        if (session == null) {
+            return routed;
+        }
+        Map<String, Object> o = new java.util.HashMap<>(routed.getProviderOptions());
+        Map<String, String> h = new java.util.HashMap<>();
+        if (o.get("http_headers") instanceof Map<?, ?> m) {
+            m.forEach((k, v) -> h.put(String.valueOf(k), String.valueOf(v)));
+        }
+        h.put(name, session);
+        o.put("http_headers", h);
+        routed.setProviderOptions(o);
+        return routed;
+    }
+
     private LlmChatRequest capabilityCheck(LlmChatRequest routed, ProviderResolution target) {
         if (!props.getRouting().isCapabilityCheck()) {
             return routed;
@@ -976,7 +1048,7 @@ public class LlmGateway {
                 target.resolvedProvider(), target.resolvedModel()));
         contextWindow.check(routed, target.resolvedProvider(), target.resolvedModel(),
                 router.deployments().maxInputTokensOf(target));
-        routed = capabilityCheck(routed, target);
+        routed = affinityHeader(capabilityCheck(routed, target), target);
         checkHardLimit(target);
         int retriesDone = 0;
         while (true) {
@@ -1069,6 +1141,7 @@ public class LlmGateway {
                 metrics.cache(false, processed.getModel());
             }
         }
+        checkRequestBudget(processed);
         router.admit(processed);
         ProviderResolution primary = capablePrimary(processed, router.resolve(processed));
         CallState st = new CallState(processed, router.lookupKeys(processed, primary),
@@ -1169,11 +1242,12 @@ public class LlmGateway {
         if (run.usage != null) {
             routing.put("usage", Map.of("promptTokens", run.usage.getPromptTokens(),
                     "completionTokens", run.usage.getCompletionTokens(), "totalTokens", run.usage.getTotalTokens()));
-            var c = served == null ? null : CostCalculator.of(router.deployments().price(served).orElse(null), run.usage);
+            var c = served == null ? null : adjusted(served.resolvedProvider(), CostCalculator.of(router.deployments().price(served).orElse(null), run.usage));
             routing.put("cost", c == null ? null : c.total());
             if (c != null) {
                 metrics.cost(served.resolvedProvider(), served.resolvedModel(), c.total(), st.processed.getTenantId());
                 recordSpend(served, c.total());
+                recordRequestSpend(st.processed, c.total());
             }
         }
         return LlmStreamChunk.builder().deltaContent("").provider(served == null ? null : served.resolvedProvider())
@@ -1212,7 +1286,7 @@ public class LlmGateway {
                         target.resolvedProvider(), target.resolvedModel()));
                 contextWindow.check(candidate, target.resolvedProvider(), target.resolvedModel(),
                         router.deployments().maxInputTokensOf(target));
-                LlmChatRequest routed = capabilityCheck(candidate, target);
+                LlmChatRequest routed = affinityHeader(capabilityCheck(candidate, target), target);
                 int attemptNo = st.attempts.getAndIncrement();
                 if (props.getTesting().isMocksEnabled()) {
                     Optional<LlmException> mock = MockFailures.forAttempt(routed, target.resolvedProvider(),
@@ -1278,7 +1352,10 @@ public class LlmGateway {
                         })
                         .doFinally(sig -> {
                             if (reservation[0] != null) {
-                                reservation[0].settle(0); // no-op once the usage chunk settled it; refunds a failed stream
+                                if (sig == reactor.core.publisher.SignalType.ON_COMPLETE) {
+                                    reservation[0].keep(); // success without a usage chunk: the estimate stands
+                                }
+                                reservation[0].settle(0); // no-op once settled; refunds a failed or cancelled stream
                             }
                             stats.end(statKey, firstChunkMs[0]);
                             if (sig == reactor.core.publisher.SignalType.ON_COMPLETE) {

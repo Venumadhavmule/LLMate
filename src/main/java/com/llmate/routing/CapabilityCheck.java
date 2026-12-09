@@ -28,6 +28,9 @@ public final class CapabilityCheck {
         if (!info.vision() && r.getMessages().stream().anyMatch(LlmMessage::hasImages)) {
             out.add("vision");
         }
+        if (Boolean.FALSE.equals(info.audioInput()) && r.getMessages().stream().anyMatch(LlmMessage::hasAudio)) {
+            out.add("audio");
+        }
         if (!info.tools() && r.getTools() != null && !r.getTools().isEmpty()) {
             out.add("tools");
         }
@@ -45,7 +48,11 @@ public final class CapabilityCheck {
         LlmChatRequest c = r.withProviderAndModel(r.getProvider(), r.getModel());
         if (missing.contains("vision")) {
             c.setMessages(r.getMessages().stream().map(m -> !m.hasImages() ? m
-                    : new LlmMessage(m.getRole(), m.getContent(), m.getToolCalls(), m.getToolCallId(), null)).toList());
+                    : new LlmMessage(m.getRole(), m.getContent(), m.getToolCalls(), m.getToolCallId(), null, m.getAudio())).toList());
+        }
+        if (missing.contains("audio")) {
+            c.setMessages(c.getMessages().stream().map(m -> !m.hasAudio() ? m
+                    : new LlmMessage(m.getRole(), m.getContent(), m.getToolCalls(), m.getToolCallId(), m.getImages(), null)).toList());
         }
         if (missing.contains("tools")) {
             c.setTools(null);

@@ -45,9 +45,15 @@ public final class OpenAiChatSupport {
                 case TOOL -> msgs.add(ToolResponseMessage.builder().responses(List.of(
                         new ToolResponseMessage.ToolResponse(m.getToolCallId(), "", text))).build());
                 default -> {
-                    if (m.hasImages()) {
-                        msgs.add(UserMessage.builder().text(text)
-                                .media(m.getImages().stream().map(OpenAiChatSupport::media).toList()).build());
+                    if (m.hasImages() || m.hasAudio()) {
+                        List<Media> parts = new ArrayList<>();
+                        if (m.hasImages()) {
+                            m.getImages().forEach(u -> parts.add(media(u)));
+                        }
+                        if (m.hasAudio()) {
+                            m.getAudio().forEach(u -> parts.add(media(u)));
+                        }
+                        msgs.add(UserMessage.builder().text(text).media(parts).build());
                     } else {
                         msgs.add(new UserMessage(text));
                     }
@@ -67,8 +73,19 @@ public final class OpenAiChatSupport {
         }
         String lower = url.toLowerCase(java.util.Locale.ROOT);
         MimeType type = lower.contains(".jpg") || lower.contains(".jpeg") ? MimeTypeUtils.IMAGE_JPEG
-                : lower.contains(".gif") ? MimeTypeUtils.IMAGE_GIF : MimeTypeUtils.IMAGE_PNG;
+                : lower.contains(".gif") ? MimeTypeUtils.IMAGE_GIF
+                : lower.contains(".webp") ? MimeType.valueOf("image/webp") : MimeTypeUtils.IMAGE_PNG;
         return Media.builder().mimeType(type).data(URI.create(url)).build();
+    }
+
+    /** Adds the headers of {@code providerOptions.http_headers} (e.g. the session affinity header) to the upstream call. */
+    public static void applyHeaders(OpenAiChatOptions.Builder opts, LlmChatRequest req) {
+        if (req.getProviderOptions() != null && req.getProviderOptions().get("http_headers") instanceof java.util.Map<?, ?> m
+                && !m.isEmpty()) {
+            java.util.Map<String, String> h = new java.util.LinkedHashMap<>();
+            m.forEach((k, v) -> h.put(String.valueOf(k), String.valueOf(v)));
+            opts.customHeaders(h);
+        }
     }
 
     /** Sends the request's tool definitions and tool_choice; the model's tool calls are returned, never executed here. */

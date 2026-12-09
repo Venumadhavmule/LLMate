@@ -273,6 +273,49 @@ class ParityPhaseATest {
     }
 
     @Test
+    void providerAffinityHeaderCarriesTheSessionIdToTheUpstream() {
+        LlmateProperties.ModelEntry e = entry("g", "m");
+        e.setProviderAffinityHeader("x-session-affinity");
+        LlmateProperties.ModelEntry plain = entry("h", "m");
+        Setup s = new Setup(e, plain);
+        s.factory.made.get("g-1").thenOk("x");
+        s.factory.made.get("h-1").thenOk("x");
+        var r = request(null, "g");
+        r.setProviderOptions(Map.of("session_id", "sess-9"));
+        s.gateway.chat(r);
+        assertThat(s.factory.made.get("g-1").calls.get(0).getProviderOptions().get("http_headers"))
+                .isEqualTo(Map.of("x-session-affinity", "sess-9"));
+        var r2 = request(null, "h");
+        r2.setProviderOptions(Map.of("session_id", "sess-9"));
+        s.gateway.chat(r2);
+        assertThat(s.factory.made.get("h-1").calls.get(0).getProviderOptions()).doesNotContainKey("http_headers");
+    }
+
+    @Test
+    void costAdjustmentsApplyDiscountThenMargin() {
+        LlmateProperties.ModelEntry e = entry("g", "m");
+        e.setInputCostPerMillion(1_000_000.0);
+        e.setOutputCostPerMillion(3_000_000.0);
+        Setup s = new Setup(p -> {
+            var global = new LlmateProperties.RoutingConfig.CostAdjustment();
+            global.setMargin(0.5);
+            var own = new LlmateProperties.RoutingConfig.CostAdjustment();
+            own.setDiscount(0.5);
+            own.setMargin(1.0);
+            p.getRouting().getCostAdjustments().put("global", global);
+            p.getRouting().getCostAdjustments().put("g-1", own);
+        }, e);
+        s.factory.made.get("g-1").thenOk("x"); // 1 + 1 tokens: 4.0 plain
+        // provider entry wins over global: 4 * (1 - 0.5) * (1 + 1.0)
+        assertThat(s.gateway.chat(request(null, "g")).getCost()).isEqualTo(4.0);
+        var c = s.gateway.costOfServed("g-1/m", com.llmate.model.LlmUsage.of(2, 1));
+        assertThat(c.input()).isEqualTo(2.0);
+        assertThat(c.total()).isEqualTo(5.0);
+        // an unpriced target has no cost, adjusted or not
+        assertThat(s.gateway.costOfServed("other/m", com.llmate.model.LlmUsage.of(2, 1))).isNull();
+    }
+
+    @Test
     void wildcardPatternCreatesTheGroupOnDemandWithTheMatchedPartSubstituted() {
         Setup s = new Setup(entry("gpt-*", "openai/gpt-*"), entry("*", "other/*"), entry("fixed", "m"));
         var d = s.router.deployments();

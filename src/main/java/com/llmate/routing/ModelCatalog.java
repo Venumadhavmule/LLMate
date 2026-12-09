@@ -33,7 +33,18 @@ public final class ModelCatalog {
                        Integer tierTokens, Double inCostAbove, Double outCostAbove,
                        Double cacheReadCostAbove, Double cacheWriteCostAbove,
                        Double imageCost, Double charCost, java.util.Map<String, Double> imageCostBySize,
-                       Boolean reasoning, Double secondCost) {
+                       Boolean reasoning, Double secondCost, Boolean audioInput) {
+
+        /** Without the audio-input flag (unknown: allowed). */
+        public Info(Integer maxInputTokens, Double inCost, Double outCost, String mode,
+                    boolean vision, boolean tools, boolean json, Double cacheReadCost, Double cacheWriteCost,
+                    Integer tierTokens, Double inCostAbove, Double outCostAbove,
+                    Double cacheReadCostAbove, Double cacheWriteCostAbove, Double imageCost, Double charCost,
+                    java.util.Map<String, Double> imageCostBySize, Boolean reasoning, Double secondCost) {
+            this(maxInputTokens, inCost, outCost, mode, vision, tools, json, cacheReadCost, cacheWriteCost, tierTokens,
+                    inCostAbove, outCostAbove, cacheReadCostAbove, cacheWriteCostAbove, imageCost, charCost,
+                    imageCostBySize, reasoning, secondCost, null);
+        }
 
         /** Without the per-second price. */
         public Info(Integer maxInputTokens, Double inCost, Double outCost, String mode,
@@ -97,13 +108,31 @@ public final class ModelCatalog {
     private static final ModelCatalog EMPTY = new ModelCatalog(Map.of());
     private static volatile ModelCatalog bundled;
 
-    private final Map<String, Info> byKey;
+    private volatile Map<String, Info> byKey;
     /** bare model name to the first entry that has it. */
-    private final Map<String, Info> byModel = new HashMap<>();
+    private volatile Map<String, Info> byModel;
 
     ModelCatalog(Map<String, Info> byKey) {
-        this.byKey = byKey;
-        byKey.forEach((k, v) -> byModel.putIfAbsent(k.substring(k.indexOf('/') + 1), v));
+        index(byKey);
+    }
+
+    private void index(Map<String, Info> keys) {
+        Map<String, Info> bare = new HashMap<>();
+        keys.forEach((k, v) -> bare.putIfAbsent(k.substring(k.indexOf('/') + 1), v));
+        this.byModel = bare;
+        this.byKey = keys;
+    }
+
+    /** An independent copy, so a refresh does not change the shared bundled catalogue. */
+    public ModelCatalog copy() {
+        return new ModelCatalog(new HashMap<>(byKey));
+    }
+
+    /** Adds / replaces entries from {@code overlay} (a catalogue refresh); readers see the old or the new map, never a mix. */
+    synchronized void overlay(Map<String, Info> overlay) {
+        Map<String, Info> merged = new HashMap<>(byKey);
+        merged.putAll(overlay);
+        index(merged);
     }
 
     public static ModelCatalog empty() {
@@ -174,7 +203,9 @@ public final class ModelCatalog {
                     n.hasNonNull("reasoning") ? Boolean.valueOf(n.get("reasoning").asBoolean())
                             : n.hasNonNull("supports_reasoning") ? Boolean.valueOf(n.get("supports_reasoning").asBoolean()) : null,
                     n.hasNonNull("secondCost") ? Double.valueOf(n.get("secondCost").asDouble())
-                            : n.path("input_cost_per_second").isNumber() ? Double.valueOf(n.get("input_cost_per_second").asDouble()) : null));
+                            : n.path("input_cost_per_second").isNumber() ? Double.valueOf(n.get("input_cost_per_second").asDouble()) : null,
+                    n.hasNonNull("audioInput") ? Boolean.valueOf(n.get("audioInput").asBoolean())
+                            : n.hasNonNull("supports_audio_input") ? Boolean.valueOf(n.get("supports_audio_input").asBoolean()) : null));
         }
         return out;
     }

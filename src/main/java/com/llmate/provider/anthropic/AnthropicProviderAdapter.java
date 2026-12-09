@@ -214,6 +214,12 @@ public class AnthropicProviderAdapter implements LlmProviderAdapter {
                 default -> com.anthropic.models.messages.ToolChoice.ofTool(choice.substring("function:".length()));
             });
         }
+        if (req.getProviderOptions() != null && req.getProviderOptions().get("http_headers") instanceof java.util.Map<?, ?> m
+                && !m.isEmpty()) {
+            java.util.Map<String, String> h = new java.util.LinkedHashMap<>();
+            m.forEach((k, v) -> h.put(String.valueOf(k), String.valueOf(v)));
+            opts.httpHeaders(h);
+        }
     return new Prompt(msgs, opts.build());
     }
 

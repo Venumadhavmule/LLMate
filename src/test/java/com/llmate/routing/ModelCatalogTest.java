@@ -26,6 +26,23 @@ class ModelCatalogTest {
     }
 
     @Test
+    void bundledCatalogCarriesTheStatedAudioAndReasoningFlags() {
+        ModelCatalog c = ModelCatalog.load(true, null);
+        assertThat(c.find("googlegenai", "gemini-2.5-pro-preview-tts").orElseThrow().audioInput()).isFalse();
+        assertThat(c.find("openai", "gpt-audio").orElseThrow().reasoning()).isFalse();
+        assertThat(c.find("openai", "gpt-4o").orElseThrow().audioInput()).isNull(); // not stated: unknown, allowed
+    }
+
+    @Test
+    void bundledCatalogPricesSpeechAndTranscriptionPerUnit() {
+        ModelCatalog c = ModelCatalog.load(true, null);
+        var tts = c.find("openai", "tts-1").orElseThrow();
+        assertThat(tts.mode()).isEqualTo("audio_speech");
+        assertThat(tts.charCost()).isEqualTo(15.0); // per million characters
+        assertThat(c.find("openai", "whisper-1").orElseThrow().secondCost()).isEqualTo(0.0001);
+    }
+
+    @Test
     void cachePricesAreParsedAndBundled() throws Exception {
         var m = ModelCatalog.parse(new ObjectMapper().readTree("""
                 {"a/b": {"input_cost_per_token": 1e-6, "cache_read_input_token_cost": 1e-7,

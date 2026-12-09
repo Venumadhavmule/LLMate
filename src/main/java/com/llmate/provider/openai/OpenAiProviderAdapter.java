@@ -379,6 +379,7 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
     OpenAiChatOptions.Builder opts = OpenAiChatOptions.builder().model(req.getModel());
         // ask for the usage chunk of a stream (only sent by Spring AI on streaming calls); cost and limits need it
         opts.streamUsage(!com.llmate.provider.StreamUsage.disabled(req));
+    com.llmate.provider.OpenAiChatSupport.applyHeaders(opts, req);
         if (req.getTemperature() != null)
             opts.temperature((double) req.getTemperature());
         if (req.getMaxTokens() != null)

@@ -339,6 +339,10 @@ public class LlmController {
                 body.getInputs() != null ? body.getInputs() : List.of(),
                 body.getTenantId());
         var res = gateway.embedWithMeta(request, body.getNumRetries(), body.getTimeout(), gateway.router().effectiveTags(body.getTags()));
+        var embedCost = gateway.costOfServed(res.servedBy(), res.value().getUsage());
+        if (embedCost != null) {
+            gateway.recordSpendOfServed(res.servedBy(), embedCost.total());
+        }
         return costHeaders(routed(ResponseEntity.ok(), res), res.servedBy(), res.value().getUsage())
                 .body(EmbeddingResponseDto.from(res.value()));
     }
@@ -363,9 +367,26 @@ public class LlmController {
     @GetMapping("/providers")
     public List<ProviderInfoDto> providers() {
         return registry.all().stream()
-                .map(a -> ProviderInfoDto.from(a, gateway.cooldowns().activeFor(a.providerId()), gateway.cooldowns().isAvailable(a)))
+                .map(a -> ProviderInfoDto.from(a, gateway.cooldowns().activeFor(a.providerId()), gateway.cooldowns().isAvailable(a))
+                        .withBudget(budgetView("provider:" + a.providerId().toLowerCase(java.util.Locale.ROOT))))
                 .sorted((a, b) -> a.getProviderId().compareTo(b.getProviderId()))
                 .toList();
+    }
+
+    /** {@code {limit, period, spent, remaining}} of the budget named {@code name} ({@code provider:<id>}), or null without one. */
+    private Map<String, Object> budgetView(String name) {
+        var budgets = gateway.router().deployments().budgets();
+        var limit = budgets.all().get(name);
+        if (limit == null) {
+            return null;
+        }
+        double spent = budgets.spent(name);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("limit", limit.limit());
+        m.put("period", limit.period().toString());
+        m.put("spent", spent);
+        m.put("remaining", Math.max(0, limit.limit() - spent));
+        return m;
     }
 
     // ══════════════════════════════════════════════════════════
@@ -629,6 +650,7 @@ public class LlmController {
 
         Double imgCost = gateway.imageCostOfServed(meta.servedBy(), data.size(), request.getSize(), request.getQuality());
         var imgOk = routed(ResponseEntity.ok(), meta);
+        gateway.recordSpendOfServed(meta.servedBy(), imgCost);
         if (imgCost != null) {
             imgOk.header("x-llmate-response-cost", fmtCost(imgCost));
         }
@@ -672,6 +694,7 @@ public class LlmController {
 
         var ttsOk = routed(ResponseEntity.ok(), meta);
         Double ttsCost = gateway.characterCostOfServed(meta.servedBy(), body.getInput().length());
+        gateway.recordSpendOfServed(meta.servedBy(), ttsCost);
         if (ttsCost != null) {
             ttsOk.header("x-llmate-response-cost", fmtCost(ttsCost));
         }

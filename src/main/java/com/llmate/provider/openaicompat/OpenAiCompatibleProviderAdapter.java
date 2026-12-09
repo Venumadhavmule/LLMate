@@ -58,12 +58,21 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
 
   /** {@code httpTimeout} (nullable) is the hard timeout of the SDK client: the connection is closed when it expires. */
   protected OpenAiCompatibleProviderAdapter(String apiKey, String baseUrl, java.time.Duration httpTimeout) {
+    this(apiKey, baseUrl, httpTimeout, null);
+  }
+
+  /** {@code customizer} (nullable) may set further client options (organization, Azure) before the model is built. */
+  protected OpenAiCompatibleProviderAdapter(String apiKey, String baseUrl, java.time.Duration httpTimeout,
+      java.util.function.Consumer<OpenAiChatOptions.Builder> customizer) {
     // The router owns retries: do not let the SDK retry underneath it.
     var opts = OpenAiChatOptions.builder()
         .baseUrl(baseUrl).apiKey(apiKey).maxRetries(0)
         .model("gpt-4o-mini").temperature(0.7);
     if (httpTimeout != null) {
       opts.timeout(httpTimeout);
+    }
+    if (customizer != null) {
+      customizer.accept(opts);
     }
     this.chatModel = OpenAiChatModel.builder().options(opts.build()).build();
     log.info("LLMate >> {} provider ready -> {}", displayName(), baseUrl);
@@ -121,6 +130,7 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
     OpenAiChatOptions.Builder opts = OpenAiChatOptions.builder().model(req.getModel());
     // ask for the usage chunk of a stream (only sent by Spring AI on streaming calls); cost and limits need it
     opts.streamUsage(!com.llmate.provider.StreamUsage.disabled(req));
+    com.llmate.provider.OpenAiChatSupport.applyHeaders(opts, req);
     if (req.getTemperature() != null)
       opts.temperature((double) req.getTemperature());
     if (req.getMaxTokens() != null)

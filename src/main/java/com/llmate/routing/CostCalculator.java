@@ -20,6 +20,11 @@ public final class CostCalculator {
             this(input, output, 0, 0);
         }
 
+        /** Every component times {@code factor}. */
+        public Cost scaled(double factor) {
+            return new Cost(input * factor, output * factor, cacheRead * factor, cacheWrite * factor);
+        }
+
         public double total() {
             return input + output + cacheRead + cacheWrite;
         }
@@ -50,6 +55,11 @@ public final class CostCalculator {
         double writePrice = price.length > 3 && !Double.isNaN(price[3]) ? price[3] : price[0];
         return new Cost(plain * price[0] / 1_000_000d, usage.getCompletionTokens() * price[1] / 1_000_000d,
                 read * readPrice / 1_000_000d, write * writePrice / 1_000_000d);
+    }
+
+    /** Factor for a discount (fraction off) then a margin (fraction on top): {@code (1 - discount) * (1 + margin)}. */
+    public static double factor(double discount, double margin) {
+        return (1 - discount) * (1 + margin);
     }
 
     /**

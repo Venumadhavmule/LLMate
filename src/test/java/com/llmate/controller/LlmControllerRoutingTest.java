@@ -45,6 +45,24 @@ class LlmControllerRoutingTest {
     }
 
     @Test
+    void providersShowTheSpendOfTheirBudgetAndNonChatSpendIsRecorded() throws Exception {
+        var f = RouterTestSupportAccess.scripted("a", "hello");
+        var budgets = f.gateway().router().deployments().budgets();
+        budgets.set("provider:a", new com.llmate.routing.Budgets.Limit(10.0, java.time.Duration.ofDays(1)));
+        MockMvc m = mvc(f);
+        m.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/v1/providers"))
+                .andExpect(jsonPath("$[0].budget.limit").value(10.0))
+                .andExpect(jsonPath("$[0].budget.spent").value(0.0))
+                .andExpect(jsonPath("$[0].budget.remaining").value(10.0));
+        f.gateway().recordSpendOfServed("a/m", 2.5); // an embedding, image or speech call
+        f.gateway().recordSpendOfServed("a/m", null);
+        f.gateway().recordSpendOfServed("cache", 9.0);
+        m.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/v1/providers"))
+                .andExpect(jsonPath("$[0].budget.spent").value(2.5))
+                .andExpect(jsonPath("$[0].budget.remaining").value(7.5));
+    }
+
+    @Test
     void healthShowsSharedStoreState() throws Exception {
         var f = RouterTestSupportAccess.scripted("a", "hello");
         LlmController c = new LlmController(f.gateway(), f.registry(), f.props(), java.util.Optional.empty(), f.router());

@@ -14,7 +14,7 @@ public final class CacheKeys {
 
     /** providerOptions that do not change the model output: never part of the key. */
     private static final Set<String> NON_SEMANTIC = Set.of("cache", "include_routing", "timeout", "stream_timeout",
-            "stream_idle_timeout", "num_retries", "tags", "session_id", "priority");
+            "stream_idle_timeout", "num_retries", "tags", "session_id", "priority", "http_headers");
 
     private CacheKeys() { }
 
@@ -54,7 +54,7 @@ public final class CacheKeys {
         for (LlmMessage m : r.getMessages()) {
             sb.append("msg=").append(m.getRole()).append(':').append(m.getContent() == null ? "" : m.getContent().length())
                     .append(':').append(m.getContent()).append("|calls=").append(m.getToolCalls())
-                    .append("|id=").append(m.getToolCallId()).append("|img=").append(m.getImages()).append('\n');
+                    .append("|id=").append(m.getToolCallId()).append("|img=").append(m.getImages()).append("|aud=").append(m.getAudio()).append('\n');
         }
         if (r.getProviderOptions() != null) {
             Map<String, Object> sorted = new TreeMap<>(r.getProviderOptions());

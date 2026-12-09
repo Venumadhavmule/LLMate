@@ -8,10 +8,22 @@ package com.llmate.routing;
 public record Deployment(String id, String group, String providerType, String model, String apiKey,
                          String baseUrl, double weight, int order,
                          int maxParallelRequests, int rpm, int tpm, java.time.Duration cooldownTime,
-                         java.util.Set<String> tags) {
+                         java.util.Set<String> tags, java.util.Map<String, String> options) {
+
+    /** Option keys of {@link #options()}. */
+    public static final String API_VERSION = "api-version";
+    public static final String ORGANIZATION = "organization";
 
     public Deployment {
         tags = tags == null ? java.util.Set.of() : java.util.Set.copyOf(tags);
+        options = options == null ? java.util.Map.of() : java.util.Map.copyOf(options);
+    }
+
+    /** Without provider options. */
+    public Deployment(String id, String group, String providerType, String model, String apiKey,
+                      String baseUrl, double weight, int order, int maxParallelRequests, int rpm, int tpm,
+                      java.time.Duration cooldownTime, java.util.Set<String> tags) {
+        this(id, group, providerType, model, apiKey, baseUrl, weight, order, maxParallelRequests, rpm, tpm, cooldownTime, tags, null);
     }
 
     public Deployment(String id, String group, String providerType, String model, String apiKey,
@@ -39,7 +51,7 @@ public record Deployment(String id, String group, String providerType, String mo
     /** A builder holding this deployment's values. */
     public Builder toBuilder() {
         return new Builder(id, group, providerType, model).apiKey(apiKey).baseUrl(baseUrl).weight(weight).order(order)
-                .maxParallelRequests(maxParallelRequests).rpm(rpm).tpm(tpm).cooldownTime(cooldownTime).tags(tags);
+                .maxParallelRequests(maxParallelRequests).rpm(rpm).tpm(tpm).cooldownTime(cooldownTime).tags(tags).options(options);
     }
 
     public static final class Builder {
@@ -49,6 +61,7 @@ public record Deployment(String id, String group, String providerType, String mo
         private int order = 1, maxParallelRequests, rpm, tpm;
         private java.time.Duration cooldownTime;
         private java.util.Set<String> tags;
+        private java.util.Map<String, String> options;
 
         private Builder(String id, String group, String providerType, String model) {
             this.id = id;
@@ -66,10 +79,11 @@ public record Deployment(String id, String group, String providerType, String mo
         public Builder tpm(int v) { tpm = v; return this; }
         public Builder cooldownTime(java.time.Duration v) { cooldownTime = v; return this; }
         public Builder tags(java.util.Set<String> v) { tags = v; return this; }
+        public Builder options(java.util.Map<String, String> v) { options = v; return this; }
 
         public Deployment build() {
             return new Deployment(id, group, providerType, model, apiKey, baseUrl, weight, order,
-                    maxParallelRequests, rpm, tpm, cooldownTime, tags);
+                    maxParallelRequests, rpm, tpm, cooldownTime, tags, options);
         }
     }
 

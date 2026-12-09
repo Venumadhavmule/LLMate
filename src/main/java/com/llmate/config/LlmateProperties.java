@@ -81,6 +81,14 @@ public class LlmateProperties {
         private String model;
         private String apiKey;
         private String baseUrl;
+        /** API version sent as the {@code api-version} query parameter of an {@code azure-openai} deployment (LiteLLM {@code api_version}). */
+        private String apiVersion;
+        /** OpenAI organization id, sent as {@code OpenAI-Organization} (LiteLLM {@code organization}). */
+        private String organization;
+        public String getApiVersion() { return apiVersion; }
+        public void setApiVersion(String v) { this.apiVersion = v; }
+        public String getOrganization() { return organization; }
+        public void setOrganization(String v) { this.organization = v; }
         /** Spend cap of this deployment per {@code budget-duration} (LiteLLM {@code max_budget}); over it the deployment is skipped. */
         private Double maxBudget;
         private java.time.Duration budgetDuration;
@@ -186,6 +194,17 @@ public class LlmateProperties {
         public void setSupportsVision(Boolean v) { this.supportsVision = v; }
         public Boolean getSupportsTools() { return supportsTools; }
         public void setSupportsTools(Boolean v) { this.supportsTools = v; }
+        /** Overrides of the catalogue's audio-input and reasoning flags ({@code supports_audio_input}, {@code supports_reasoning}). */
+        private Boolean supportsAudioInput;
+        private Boolean supportsReasoning;
+        /** Header name (LiteLLM {@code provider_affinity_header}, e.g. {@code x-session-affinity}) that carries the request's {@code session_id} to this deployment's upstream (OpenAI and OpenAI-compatible types). */
+        private String providerAffinityHeader;
+        public String getProviderAffinityHeader() { return providerAffinityHeader; }
+        public void setProviderAffinityHeader(String v) { this.providerAffinityHeader = v; }
+        public Boolean getSupportsAudioInput() { return supportsAudioInput; }
+        public void setSupportsAudioInput(Boolean v) { this.supportsAudioInput = v; }
+        public Boolean getSupportsReasoning() { return supportsReasoning; }
+        public void setSupportsReasoning(Boolean v) { this.supportsReasoning = v; }
         public Boolean getSupportsJson() { return supportsJson; }
         public void setSupportsJson(Boolean v) { this.supportsJson = v; }
         /** {@code false}: this deployment cannot continue a partial answer as an assistant prefix (LiteLLM {@code supports_assistant_prefill}); a mid-stream fallback skips it. Unset = allowed. */
@@ -450,6 +469,29 @@ public class LlmateProperties {
         private String dailyResetTime = "00:00";
         public String getDailyResetTime() { return dailyResetTime; }
         public void setDailyResetTime(String v) { this.dailyResetTime = v; }
+        /** Spend caps per request tag ({@code tag-budgets.team-a.limit}) and per {@code tenantId} ({@code tenant-budgets.acme.limit}); a request over its cap gets a 429. */
+        private Map<String, Budget> tagBudgets = new HashMap<>();
+        private Map<String, Budget> tenantBudgets = new HashMap<>();
+        public Map<String, Budget> getTagBudgets() { return tagBudgets; }
+        public void setTagBudgets(Map<String, Budget> v) { this.tagBudgets = v == null ? new HashMap<>() : v; }
+        public Map<String, Budget> getTenantBudgets() { return tenantBudgets; }
+        public void setTenantBudgets(Map<String, Budget> v) { this.tenantBudgets = v == null ? new HashMap<>() : v; }
+        /**
+         * Cost adjustments per provider id or {@code global} (LiteLLM {@code cost_discount_config} / {@code cost_margin_config}):
+         * {@code cost-adjustments.openai.discount=0.05} (5 % off), {@code cost-adjustments.global.margin=0.10} (10 % on top).
+         * Discount applies first, then the margin. Provider entry wins over {@code global}.
+         */
+        private Map<String, CostAdjustment> costAdjustments = new HashMap<>();
+        public Map<String, CostAdjustment> getCostAdjustments() { return costAdjustments; }
+        public void setCostAdjustments(Map<String, CostAdjustment> v) { this.costAdjustments = v == null ? new HashMap<>() : v; }
+        public static class CostAdjustment {
+            private double discount;
+            private double margin;
+            public double getDiscount() { return discount; }
+            public void setDiscount(double v) { this.discount = v; }
+            public double getMargin() { return margin; }
+            public void setMargin(double v) { this.margin = v; }
+        }
         public Map<String, Budget> getBudgets() { return budgets; }
         public void setBudgets(Map<String, Budget> v) { this.budgets = v == null ? new HashMap<>() : v; }
 
@@ -508,6 +550,13 @@ public class LlmateProperties {
         private String modelCatalogFile;
         public boolean isModelCatalogEnabled() { return modelCatalogEnabled; }
         public void setModelCatalogEnabled(boolean v) { this.modelCatalogEnabled = v; }
+        /** URL of a LiteLLM-format price file pulled at start and every {@code model-catalog-refresh-interval}; its entries overlay the catalogue. Off when unset. */
+        private String modelCatalogUrl;
+        private java.time.Duration modelCatalogRefreshInterval = java.time.Duration.ofHours(24);
+        public String getModelCatalogUrl() { return modelCatalogUrl; }
+        public void setModelCatalogUrl(String v) { this.modelCatalogUrl = v; }
+        public java.time.Duration getModelCatalogRefreshInterval() { return modelCatalogRefreshInterval; }
+        public void setModelCatalogRefreshInterval(java.time.Duration v) { this.modelCatalogRefreshInterval = v; }
         public String getModelCatalogFile() { return modelCatalogFile; }
         public void setModelCatalogFile(String v) { this.modelCatalogFile = v; }
         /** Router-wide default timeout of one call (LiteLLM {@code router_settings.timeout}); null = adapter's own. Request and deployment values win. */
