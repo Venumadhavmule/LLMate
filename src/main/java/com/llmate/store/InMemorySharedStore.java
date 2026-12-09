@@ -146,6 +146,16 @@ public class InMemorySharedStore implements SharedStore {
     }
 
     @Override
+    public synchronized boolean compareAndSet(String key, String expected, String next, Duration ttl) {
+        Entry e = live(key);
+        if (expected == null ? e != null : e == null || !e.value().equals(expected)) {
+            return false;
+        }
+        map.put(key, new Entry(next, expiry(ttl)));
+        return true;
+    }
+
+    @Override
     public synchronized boolean compareAndDelete(String key, String expected) {
         Entry e = live(key);
         if (e != null && e.value().equals(expected)) {

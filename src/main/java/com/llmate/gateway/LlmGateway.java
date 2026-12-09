@@ -108,6 +108,8 @@ public class LlmGateway {
     private final FallbackChains fallbackChains;
     private final RoutingMetrics metrics;
     private final Sleeper sleeper;
+    /** The dynamic queue on 429 / 529 (null when off). */
+    private final DynamicQueueAdmission dynamicQueue;
     private final DoubleSupplier random;
     private final ContextWindowCheck contextWindow;
     private final Cooldowns cooldowns;
@@ -145,6 +147,9 @@ public class LlmGateway {
             }
             if (sc.isUseQueue()) {
                 router.admission().useSharedStore(store);
+                if (dynamicQueue != null) {
+                    dynamicQueue.gate().useSharedStore(store);
+                }
             }
             if (sc.isUseUsage()) {
                 router.useAdaptiveStore(store);
@@ -244,6 +249,13 @@ public class LlmGateway {
         this.sleeper = sleeper;
         this.random = random;
         this.cooldowns = new Cooldowns(props);
+        var dq = props.getRouting().getDynamicQueue();
+        if (dq.isEnabled() && (dq.getMaxWaiting() < 1 || dq.getMaxWaiting() > 64)) {
+            throw new IllegalStateException("llmate.routing.dynamic-queue.max-waiting is required (1-64) when the dynamic queue is enabled");
+        }
+        this.dynamicQueue = !dq.isEnabled() ? null : new DynamicQueueAdmission(
+                new com.llmate.routing.CongestionGate(com.llmate.routing.CongestionGate.Settings.defaults(dq.getMaxWaiting()),
+                        System::currentTimeMillis), dq.getQueueTimeout(), System::currentTimeMillis, Thread::sleep);
         this.cooldowns.setCooldownListener(metrics::cooldown);
         router.setComplexityListener(metrics::complexity);
         router.setComplexityClassifier(this::classifyComplexity);
@@ -312,6 +324,9 @@ public class LlmGateway {
         metrics.bindCooldownGauges(cooldowns, router.deployments());
         if (props.getRouting().getQueue().isEnabled()) {
             metrics.bindQueueGauges(router.admission(), router.deployments().groups());
+        }
+        if (dynamicQueue != null) {
+            metrics.bindDynamicQueueGauges(dynamicQueue.gate(), router.deployments());
         }
         if (props.getRouting().getHealthCheck().isEnabled()) {
             healthChecker = new com.llmate.routing.HealthChecker(registry, cooldowns, props,
@@ -410,6 +425,8 @@ public class LlmGateway {
         int fallbackDepth;
         /** Set when a retryable failure was handed to a sibling deployment at once (counts as a retry, not a fallback). */
         boolean repick;
+        /** Queue time left to the request for the dynamic queue, shared by its attempts. */
+        final DynamicQueueAdmission.Budget queueBudget = new DynamicQueueAdmission.Budget();
         /** Per-request {@code providerOptions.num_retries}, or null. */
         Integer retriesOverride;
         /** Pick-time status of the deployments of the group (key, status), when the decision is observed. */
@@ -556,7 +573,9 @@ public class LlmGateway {
             allWindow &= kind == LlmFailureKind.CONTEXT_WINDOW_EXCEEDED;
             windowDrops.add(primary.describe() + ": " + ex.getMessage());
             ProviderResolution from = primary;
-            for (ProviderResolution next : support.failoverTargets(kind, keys, primary, st.attempted, chatUsable(capable(st.processed)), router.effectiveTags(st.processed))) {
+            // a dynamic-queue refusal ends the request: no fallback
+            for (ProviderResolution next : DynamicQueueAdmission.isRejection(ex) ? List.<ProviderResolution>of()
+                    : support.failoverTargets(kind, keys, primary, st.attempted, chatUsable(capable(st.processed)), router.effectiveTags(st.processed))) {
                 boolean repick = st.repick && next.group() != null && next.group().equals(from.group());
                 st.repick = false;
                 if (!repick && st.fallbackDepth >= fallbackChains.maxFallbacks()) {
@@ -575,6 +594,10 @@ public class LlmGateway {
                     served = next;
                     break;
                 } catch (LlmException hopError) {
+                    if (DynamicQueueAdmission.isRejection(hopError)) {
+                        primaryError = hopError;
+                        break;
+                    }
                     primaryError.addSuppressed(hopError);
                     allWindow &= hopError.failureKind() == LlmFailureKind.CONTEXT_WINDOW_EXCEEDED;
                     windowDrops.add(next.describe() + ": " + hopError.getMessage());
@@ -746,6 +769,9 @@ public class LlmGateway {
         while (true) {
             int attemptNo = st.attempts.getAndIncrement();
             metrics.attempt(target.describe());
+            // dynamic queue: a congested deployment holds the attempt; a refusal is terminal (thrown outside the try below)
+            DynamicQueueAdmission.Ticket ticket = dynamicQueue == null ? null
+                    : dynamicQueue.admit(st.queueBudget, target.describe(), queuePriority(st.processed));
             try {
                 if (props.getTesting().isMocksEnabled()) {
                     Optional<LlmException> mock = MockFailures.forAttempt(routed, target.resolvedProvider(),
@@ -755,6 +781,9 @@ public class LlmGateway {
                     }
                 }
                 LlmChatResponse ok = chatWithTimeout(target, routed);
+                if (ticket != null) {
+                    ticket.success();
+                }
                 cooldowns.onSuccess(target.describe());
                 return ok;
             } catch (RuntimeException ex) {
@@ -763,7 +792,16 @@ public class LlmGateway {
                 }
                 LlmException failure = support.classify(target.resolvedProvider(), ex);
                 metrics.failure(target.resolvedProvider(), target.group(), failure.failureKind());
-                cooldowns.onFailure(target.describe(), failure);
+                if (ticket != null) {
+                    if (DynamicQueueAdmission.isOverload(failure)) {
+                        ticket.overloaded(failure.retryAfter()); // the queue handles the overload: no cooldown
+                    } else {
+                        ticket.otherFailure();
+                    }
+                }
+                if (ticket == null || !DynamicQueueAdmission.isOverload(failure)) {
+                    cooldowns.onFailure(target.describe(), failure);
+                }
                 int budget = support.retryBudget(st.retriesOverride, target, st.group, failure);
                 if (retriesDone < budget && retryPolicy.shouldRetry(failure, support.retryContext(st))) {
                     if (support.immediateRepick(target, failure, hasFreeSibling(target, st))) {
@@ -787,7 +825,21 @@ public class LlmGateway {
                     continue;
                 }
                 throw failure;
+            } finally {
+                if (ticket != null) {
+                    ticket.close();
+                }
             }
+        }
+    }
+
+    private int queuePriority(LlmChatRequest r) {
+        try {
+            return com.llmate.routing.AdmissionQueue.priorityOf(
+                    r.getProviderOptions() == null ? null : r.getProviderOptions().get("priority"),
+                    props.getRouting().getQueue().getDefaultPriority());
+        } catch (IllegalArgumentException e) {
+            return props.getRouting().getQueue().getDefaultPriority();
         }
     }
 

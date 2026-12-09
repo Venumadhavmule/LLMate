@@ -101,6 +101,25 @@ public class RoutingMetrics {
                 .tag("group", g).register(registry).record(ms, java.util.concurrent.TimeUnit.MILLISECONDS));
     }
 
+    /**
+     * {@code llmate.router.dynamic_queue.waiting{target,group}} (attempts waiting on a deployment now) and
+     * {@code llmate.router.dynamic_queue.state{target,group}} (0 healthy, 1 congested), for the deployments known at startup.
+     */
+    public void bindDynamicQueueGauges(CongestionGate gate, DeploymentRegistry deployments) {
+        if (registry == null) {
+            return;
+        }
+        for (String g : deployments.groups()) {
+            for (Deployment d : deployments.deployments(g)) {
+                String key = d.id() + "/" + d.model();
+                io.micrometer.core.instrument.Gauge.builder("llmate.router.dynamic_queue.waiting", gate,
+                        q -> q.waiting(key)).tag("target", key).tag("group", g).register(registry);
+                io.micrometer.core.instrument.Gauge.builder("llmate.router.dynamic_queue.state", gate,
+                        q -> q.congested(key) ? 1 : 0).tag("target", key).tag("group", g).register(registry);
+            }
+        }
+    }
+
     /** No-op instance for tests. */
     public static RoutingMetrics none() {
         return new RoutingMetrics(null, true);

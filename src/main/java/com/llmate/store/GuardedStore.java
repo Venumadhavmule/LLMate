@@ -167,6 +167,11 @@ public final class GuardedStore implements SharedStore {
     }
 
     @Override
+    public boolean compareAndSet(String key, String expected, String next, Duration ttl) {
+        return call(() -> delegate.compareAndSet(k(key), expected, next, ttl));
+    }
+
+    @Override
     public boolean compareAndDelete(String key, String expected) {
         return call(() -> delegate.compareAndDelete(k(key), expected));
     }

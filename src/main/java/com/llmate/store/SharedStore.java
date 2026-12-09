@@ -65,6 +65,13 @@ public interface SharedStore extends AutoCloseable {
      */
     String claim(String key, String candidate, Duration ttl, Predicate<String> stillEligible);
 
+    /**
+     * Optimistic update: stores {@code next} only when the key currently holds {@code expected} ({@code null} = the key is
+     * absent). True when it was stored; false when another writer got there first (re-read and retry). The ttl is set on
+     * every successful write (null = none).
+     */
+    boolean compareAndSet(String key, String expected, String next, Duration ttl);
+
     /** Deletes the key only when it still holds {@code expected} (lock release). True when deleted. */
     boolean compareAndDelete(String key, String expected);
 

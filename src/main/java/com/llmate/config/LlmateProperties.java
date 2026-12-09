@@ -755,6 +755,9 @@ public class LlmateProperties {
         public AlertingConfig getAlerting() { return alerting; }
         private final QueueConfig queue = new QueueConfig();
         public QueueConfig getQueue() { return queue; }
+        private DynamicQueueConfig dynamicQueue = new DynamicQueueConfig();
+        public DynamicQueueConfig getDynamicQueue() { return dynamicQueue; }
+        public void setDynamicQueue(DynamicQueueConfig v) { this.dynamicQueue = v == null ? new DynamicQueueConfig() : v; }
         private HealthCheckConfig healthCheck = new HealthCheckConfig();
         public HealthCheckConfig getHealthCheck() { return healthCheck; }
         public void setHealthCheck(HealthCheckConfig v) { this.healthCheck = v == null ? new HealthCheckConfig() : v; }
@@ -1290,6 +1293,25 @@ public class LlmateProperties {
     }
 
     /** Background health checks (LiteLLM health-check routing). Off by default. */
+    /**
+     * Dynamic queue on provider overload (LiteLLM {@code router_settings.dynamic_queue}): a deployment that answers 429 / 529
+     * is congested; attempts on it wait in priority order and one probe at a time tests it, instead of being retried at once
+     * or putting the deployment in cooldown. Applies to blocking chat calls.
+     */
+    public static class DynamicQueueConfig {
+        private boolean enabled = false;
+        /** Longest total queue wait of one request across all its attempts (LiteLLM {@code queue_timeout}, 30 s). */
+        private java.time.Duration queueTimeout = java.time.Duration.ofSeconds(30);
+        /** Waiters one deployment may hold, 1-64 (LiteLLM {@code max_waiting}, required when enabled). */
+        private int maxWaiting = 0;
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean v) { this.enabled = v; }
+        public java.time.Duration getQueueTimeout() { return queueTimeout; }
+        public void setQueueTimeout(java.time.Duration v) { this.queueTimeout = v; }
+        public int getMaxWaiting() { return maxWaiting; }
+        public void setMaxWaiting(int v) { this.maxWaiting = v; }
+    }
+
     public static class HealthCheckConfig {
         private boolean enabled = false;
         private java.time.Duration interval = java.time.Duration.ofSeconds(30);

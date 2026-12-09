@@ -202,6 +202,20 @@ public final class JedisSharedStore implements SharedStore {
     }
 
     @Override
+    public boolean compareAndSet(String key, String expected, String next, Duration ttl) {
+        return run(() -> {
+            if (expected == null) {
+                SetParams p = SetParams.setParams().nx();
+                if (ttl != null) {
+                    p.px(Math.max(1, ttl.toMillis()));
+                }
+                return "OK".equals(jedis.set(key, next, p));
+            }
+            return ((Number) eval(COMPARE_AND_SET, key, expected, next, ms(ttl))).intValue() == 1;
+        });
+    }
+
+    @Override
     public boolean compareAndDelete(String key, String expected) {
         return run(() -> ((Number) eval(COMPARE_AND_DELETE, key, expected)).intValue() == 1);
     }

@@ -238,6 +238,18 @@ public class JdbcSharedStore implements SharedStore {
     }
 
     @Override
+    public boolean compareAndSet(String key, String expected, String next, Duration ttl) {
+        return tx(c -> {
+            Row r = lock(c, key);
+            if (expected == null ? r != null : r == null || !r.value().equals(expected)) {
+                return false;
+            }
+            put(c, key, next, expiry(ttl));
+            return true;
+        });
+    }
+
+    @Override
     public boolean compareAndDelete(String key, String expected) {
         return tx(c -> {
             Row r = lock(c, key);
