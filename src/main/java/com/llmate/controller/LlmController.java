@@ -48,11 +48,14 @@ public class LlmController {
     private final ProviderRegistry registry;
     private final LlmateProperties props;
     private final java.util.Optional<com.llmate.rag.LlmRagService> ragService;
+    private final com.llmate.routing.LlmRouter router;
 
     public LlmController(LlmGateway gateway,
             ProviderRegistry registry,
             LlmateProperties props,
-            java.util.Optional<com.llmate.rag.LlmRagService> ragService) {
+            java.util.Optional<com.llmate.rag.LlmRagService> ragService,
+            com.llmate.routing.LlmRouter router) {
+        this.router = router;
         this.gateway = gateway;
         this.registry = registry;
         this.props = props;
@@ -77,12 +80,50 @@ public class LlmController {
      *   }'
      * </pre>
      */
+    private static ResponseEntity.BodyBuilder routed(ResponseEntity.BodyBuilder b,
+            com.llmate.gateway.LlmGateway.OpResult<?> r) {
+        if (r.servedBy() != null) {
+            b.header("x-llmate-served-by", r.servedBy());
+        }
+        if (r.attempted() != null && !r.attempted().isEmpty()) {
+            b.header("x-llmate-attempted", String.join(",", r.attempted()));
+        }
+        return b.header("x-llmate-fallback-depth", String.valueOf(r.fallbackDepth()))
+                .header("x-llmate-retries", String.valueOf(r.retries()));
+    }
+
     @PostMapping("/chat")
     public ResponseEntity<ChatResponseDto> chat(@RequestBody ChatRequestDto body) {
         log.debug("POST /api/v1/chat  model={} messages={}", body.getModel(),
                 body.getMessages() != null ? body.getMessages().size() : 0);
         LlmChatResponse response = gateway.chat(toRequest(body));
-        return ResponseEntity.ok(ChatResponseDto.from(response));
+        ResponseEntity.BodyBuilder ok = ResponseEntity.ok();
+        if (response.getServedBy() != null) {
+            ok.header("x-llmate-served-by", response.getServedBy());
+        }
+        if (response.getAttempted() != null && !response.getAttempted().isEmpty()) {
+            ok.header("x-llmate-attempted", String.join(",", response.getAttempted()));
+        }
+        ok.header("x-llmate-fallback-depth", String.valueOf(response.getFallbackDepth()));
+        ok.header("x-llmate-retries", String.valueOf(response.getRetries()));
+        return ok.body(ChatResponseDto.from(response));
+    }
+
+    // ══════════════════════════════════════════════════════════
+    // POST /api/v1/route/dry-run — what would the router do?
+    // ══════════════════════════════════════════════════════════
+    /**
+     * Resolves a chat request without calling any provider: returns the chosen provider/model, the
+     * fallback-chain lookup keys and the chains per failure kind.
+     */
+    @PostMapping("/route/dry-run")
+    public ResponseEntity<Map<String, Object>> routeDryRun(@RequestBody ChatRequestDto body) {
+        LlmChatRequest req = LlmChatRequest.builder()
+                .provider(body.getProvider())
+                .model(body.getModel())
+                .userMessage("dry-run")
+                .build();
+        return ResponseEntity.ok(router.explain(req));
     }
 
     // ══════════════════════════════════════════════════════════
@@ -180,7 +221,8 @@ public class LlmController {
                 body.getModel(),
                 body.getInputs() != null ? body.getInputs() : List.of(),
                 body.getTenantId());
-        return ResponseEntity.ok(EmbeddingResponseDto.from(gateway.embed(request)));
+        var res = gateway.embedWithMeta(request, body.getNumRetries(), body.getTimeout());
+        return routed(ResponseEntity.ok(), res).body(EmbeddingResponseDto.from(res.value()));
     }
 
     // ══════════════════════════════════════════════════════════
@@ -203,7 +245,7 @@ public class LlmController {
     @GetMapping("/providers")
     public List<ProviderInfoDto> providers() {
         return registry.all().stream()
-                .map(ProviderInfoDto::from)
+                .map(a -> ProviderInfoDto.from(a, gateway.cooldowns().activeFor(a.providerId())))
                 .sorted((a, b) -> a.getProviderId().compareTo(b.getProviderId()))
                 .toList();
     }
@@ -293,28 +335,25 @@ public class LlmController {
             return ResponseEntity.badRequest().body(ErrorDto.of("InvalidRequest", "prompt is required"));
         }
 
-        try {
-            LlmImageRequest request = new LlmImageRequest(
-                    body.getProvider(), body.getPrompt(), body.getModel(),
-                    body.getN() != null ? body.getN() : 1,
-                    body.getSize() != null ? body.getSize() : "1024x1024",
-                    body.getQuality() != null ? body.getQuality() : "standard",
-                    body.getStyle() != null ? body.getStyle() : "vivid",
-                    body.getOptions() != null ? body.getOptions() : Map.of());
+        LlmImageRequest request = new LlmImageRequest(
+                body.getProvider(), body.getPrompt(), body.getModel(),
+                body.getN() != null ? body.getN() : 1,
+                body.getSize() != null ? body.getSize() : "1024x1024",
+                body.getQuality() != null ? body.getQuality() : "standard",
+                body.getStyle() != null ? body.getStyle() : "vivid",
+                body.getOptions() != null ? body.getOptions() : Map.of());
 
-            LlmImageResponse response = gateway.generateImage(request);
+        var meta = gateway.generateImageWithMeta(request, body.getNumRetries(), body.getTimeout());
+        LlmImageResponse response = meta.value();
 
-            List<ImageResponseDto.ImageData> data = response.getImages().stream()
-                    .map(img -> new ImageResponseDto.ImageData(img.getUrl(), img.getB64Json(), img.getRevisedPrompt()))
-                    .toList();
+        List<ImageResponseDto.ImageData> data = response.getImages().stream()
+                .map(img -> new ImageResponseDto.ImageData(img.getUrl(), img.getB64Json(), img.getRevisedPrompt()))
+                .toList();
 
-            return ResponseEntity.ok(new ImageResponseDto(
-                    response.getProvider(), response.getModel(), data,
-                    response.getCreatedAt() != null ? response.getCreatedAt().toEpochMilli()
-                            : System.currentTimeMillis()));
-        } catch (UnsupportedOperationException ex) {
-            return ResponseEntity.status(400).body(ErrorDto.of("UnsupportedCapability", ex.getMessage()));
-        }
+        return routed(ResponseEntity.ok(), meta).body(new ImageResponseDto(
+                response.getProvider(), response.getModel(), data,
+                response.getCreatedAt() != null ? response.getCreatedAt().toEpochMilli()
+                        : System.currentTimeMillis()));
     }
 
     // ==============================================================
@@ -330,31 +369,28 @@ public class LlmController {
             return ResponseEntity.badRequest().body(ErrorDto.of("InvalidRequest", "input text is required"));
         }
 
-        try {
-            LlmTtsRequest request = new LlmTtsRequest(
-                    body.getProvider(),
-                    body.getModel() != null ? body.getModel() : "tts-1",
-                    body.getInput(),
-                    body.getVoice() != null ? body.getVoice() : "alloy",
-                    body.getSpeed() != null ? body.getSpeed() : 1.0f,
-                    body.getResponseFormat() != null ? body.getResponseFormat() : "mp3");
+        LlmTtsRequest request = new LlmTtsRequest(
+                body.getProvider(),
+                body.getModel() != null ? body.getModel() : "tts-1",
+                body.getInput(),
+                body.getVoice() != null ? body.getVoice() : "alloy",
+                body.getSpeed() != null ? body.getSpeed() : 1.0f,
+                body.getResponseFormat() != null ? body.getResponseFormat() : "mp3");
 
-            LlmTtsResponse response = gateway.textToSpeech(request);
+        var meta = gateway.textToSpeechWithMeta(request, body.getNumRetries(), body.getTimeout());
+        LlmTtsResponse response = meta.value();
 
-            String mediaType = switch (response.getFormat()) {
-                case "wav" -> "audio/wav";
-                case "opus" -> "audio/opus";
-                case "aac" -> "audio/aac";
-                case "flac" -> "audio/flac";
-                default -> "audio/mpeg";
-            };
+        String mediaType = switch (response.getFormat()) {
+            case "wav" -> "audio/wav";
+            case "opus" -> "audio/opus";
+            case "aac" -> "audio/aac";
+            case "flac" -> "audio/flac";
+            default -> "audio/mpeg";
+        };
 
-            return ResponseEntity.ok()
-                    .contentType(MediaType.parseMediaType(mediaType))
-                    .body(response.getAudio());
-        } catch (UnsupportedOperationException ex) {
-            return ResponseEntity.status(400).body(ErrorDto.of("UnsupportedCapability", ex.getMessage()));
-        }
+        return routed(ResponseEntity.ok(), meta)
+                .contentType(MediaType.parseMediaType(mediaType))
+                .body(response.getAudio());
     }
 
     // ==============================================================
@@ -369,18 +405,15 @@ public class LlmController {
             return ResponseEntity.badRequest().body(ErrorDto.of("InvalidRequest", "input text is required"));
         }
 
-        try {
-            LlmModerationRequest request = new LlmModerationRequest(
-                    body.getProvider(), body.getModel(), body.getInput());
+        LlmModerationRequest request = new LlmModerationRequest(
+                body.getProvider(), body.getModel(), body.getInput());
 
-            LlmModerationResponse response = gateway.moderate(request);
+        var meta = gateway.moderateWithMeta(request, body.getNumRetries(), body.getTimeout());
+        LlmModerationResponse response = meta.value();
 
-            return ResponseEntity.ok(new ModerationResponseDto(
-                    response.getProvider(), response.getModel(), response.isFlagged(),
-                    response.getCategories(), response.getScores()));
-        } catch (UnsupportedOperationException ex) {
-            return ResponseEntity.status(400).body(ErrorDto.of("UnsupportedCapability", ex.getMessage()));
-        }
+        return routed(ResponseEntity.ok(), meta).body(new ModerationResponseDto(
+                response.getProvider(), response.getModel(), response.isFlagged(),
+                response.getCategories(), response.getScores()));
     }
 
     // ==============================================================
@@ -482,6 +515,7 @@ public class LlmController {
                 .temperature(body.getTemperature() != null ? body.getTemperature() : 0.7)
                 .maxTokens(body.getMaxTokens() != null ? body.getMaxTokens() : 4096)
                 .tenantId(body.getTenantId())
+                .providerOptions(body.getProviderOptions() != null ? body.getProviderOptions() : Map.of())
                 .build();
     }
 }

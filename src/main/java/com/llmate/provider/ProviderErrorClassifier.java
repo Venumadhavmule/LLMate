@@ -42,18 +42,21 @@ public final class ProviderErrorClassifier {
         int status = -1;
         String body = null;
         Duration retryAfter = null;
+        Boolean hint = null;
 
         for (Throwable t = ex; t != null; t = t.getCause()) {
             if (t instanceof HttpStatusCodeException http) {
                 status = http.getStatusCode().value();
                 body = http.getResponseBodyAsString();
                 retryAfter = parseRetryAfter(http.getResponseHeaders());
+                hint = parseShouldRetry(http.getResponseHeaders());
                 break;
             }
             if (t instanceof WebClientResponseException web) {
                 status = web.getStatusCode().value();
                 body = web.getResponseBodyAsString();
                 retryAfter = parseRetryAfter(web.getHeaders());
+                hint = parseShouldRetry(web.getHeaders());
                 break;
             }
             if (t == t.getCause()) {
@@ -75,12 +78,23 @@ public final class ProviderErrorClassifier {
         }
 
         String shown = status > 0 ? "HTTP " + status + ": " + text : text;
-        return switch (kind) {
+        LlmException typed = switch (kind) {
             case AUTHENTICATION -> new LlmAuthException("[" + provider + "] Authentication failed (" + shown + ")", ex);
             case RATE_LIMIT -> new LlmRateLimitException("[" + provider + "] Rate limit exceeded (" + shown + ")",
                     retryAfter, ex);
             default -> new LlmProviderException(provider, shown, status, kind, retryAfter, ex);
         };
+        return typed.withShouldRetryHint(hint);
+    }
+
+    /** {@code x-should-retry: true|false} sent by Anthropic / OpenAI. */
+    static Boolean parseShouldRetry(HttpHeaders headers) {
+        String v = headers != null ? headers.getFirst("x-should-retry") : null;
+        if (v == null) {
+            return null;
+        }
+        return "true".equalsIgnoreCase(v.trim()) ? Boolean.TRUE
+                : "false".equalsIgnoreCase(v.trim()) ? Boolean.FALSE : null;
     }
 
     /** Refines the status-derived kind with markers found in the provider's message / body. */
@@ -153,7 +167,14 @@ public final class ProviderErrorClassifier {
             double seconds = Double.parseDouble(v.trim());
             return seconds >= 0 ? Duration.ofMillis((long) (seconds * 1000)) : null;
         } catch (NumberFormatException e) {
-            return null; // HTTP-date form is not supported
+            try { // HTTP-date form, e.g. "Wed, 21 Oct 2026 07:28:00 GMT"
+                java.time.Duration d = java.time.Duration.between(java.time.Instant.now(),
+                        java.time.ZonedDateTime.parse(v.trim(),
+                                java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant());
+                return d.isNegative() ? Duration.ZERO : d;
+            } catch (java.time.format.DateTimeParseException ex) {
+                return null;
+            }
         }
     }
 }

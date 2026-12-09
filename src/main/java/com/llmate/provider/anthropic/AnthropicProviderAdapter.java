@@ -1,5 +1,6 @@
 package com.llmate.provider.anthropic;
 
+import com.llmate.provider.ProviderErrorClassifier;
 import com.llmate.exception.LlmAuthException;
 import com.llmate.exception.LlmProviderException;
 import com.llmate.exception.LlmRateLimitException;
@@ -173,31 +174,6 @@ public class AnthropicProviderAdapter implements LlmProviderAdapter {
     }
 
     private LlmException mapException(Throwable ex) {
-        String msg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
-
-        Throwable cause = ex;
-        while (cause != null) {
-            if (cause instanceof org.springframework.web.client.HttpStatusCodeException httpEx) {
-                int status = httpEx.getStatusCode().value();
-                String body = httpEx.getResponseBodyAsString();
-
-                if (status == 401 || status == 403) {
-                    return new LlmAuthException("[anthropic] Authentication failed (HTTP " + status + "): " + body, ex);
-                }
-                if (status == 429) {
-                    return new LlmRateLimitException("[anthropic] Rate limit exceeded (HTTP 429): " + body, ex);
-                }
-                return new LlmProviderException("anthropic", "HTTP " + status + ": " + body, ex);
-            }
-            cause = cause.getCause();
-        }
-
-        if (msg.contains("401") || msg.contains("authentication_error") || msg.contains("403")) {
-            return new LlmAuthException("[anthropic] Authentication failed: " + msg, ex);
-        }
-        if (msg.contains("429") || msg.contains("rate_limit") || msg.contains("overloaded")) {
-            return new LlmRateLimitException("[anthropic] Rate limit exceeded: " + msg, ex);
-        }
-        return new LlmProviderException("anthropic", msg, ex);
+        return ProviderErrorClassifier.classify("anthropic", ex);
     }
 }

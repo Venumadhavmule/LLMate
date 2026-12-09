@@ -22,6 +22,12 @@ public class ChatResponseDto {
     private List<ChatMessageDto> choices;
     private UsageDto usage;
     private Instant createdAt;
+    /** "provider/model" that served the request. */
+    private String servedBy;
+    /** Fallback targets used before success. */
+    private int fallbackDepth;
+    /** Retries spent. */
+    private int retries;
 
     public static ChatResponseDto from(LlmChatResponse r) {
         List<ChatMessageDto> choices = r.getChoices().stream()
@@ -37,7 +43,8 @@ public class ChatResponseDto {
         return new ChatResponseDto(
                 r.getId(), r.getProvider(), r.getModel(),
                 r.firstContent(),
-                choices, usage, r.getCreatedAt());
+                choices, usage, r.getCreatedAt(),
+                r.getServedBy(), r.getFallbackDepth(), r.getRetries());
     }
 
     @Data

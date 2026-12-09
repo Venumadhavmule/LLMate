@@ -48,6 +48,18 @@ public class LlmException extends RuntimeException {
         };
     }
 
+    private Boolean shouldRetryHint;
+
+    /** Provider {@code x-should-retry} header (true / false), or {@code null} when absent. */
+    public Boolean shouldRetryHint() {
+        return shouldRetryHint;
+    }
+
+    public LlmException withShouldRetryHint(Boolean hint) {
+        this.shouldRetryHint = hint;
+        return this;
+    }
+
     /** HTTP status reported by the provider, or -1 when unknown. */
     public int upstreamStatus() {
         return -1;

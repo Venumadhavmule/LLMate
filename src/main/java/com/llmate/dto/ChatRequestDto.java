@@ -18,4 +18,6 @@ public class ChatRequestDto {
         private Double temperature;
         private Integer maxTokens;
         private String tenantId;
+        /** Provider-specific / router options, e.g. mock_failure (only with llmate.testing.mocks-enabled). */
+        private java.util.Map<String, Object> providerOptions;
 }

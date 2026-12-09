@@ -25,6 +25,12 @@ public class GlobalExceptionHandler {
     return buildResponse(LlmErrorCode.LLM_BAD_REQUEST, ex.getMessage(), null);
   }
 
+  @ExceptionHandler(UnsupportedOperationException.class)
+  public ResponseEntity<ErrorDto> handleUnsupported(UnsupportedOperationException ex) {
+    log.warn("Unsupported capability: {}", ex.getMessage());
+    return ResponseEntity.badRequest().body(ErrorDto.of("UnsupportedCapability", ex.getMessage()));
+  }
+
   @ExceptionHandler(LlmException.class)
   public ResponseEntity<ErrorDto> handleLlmException(LlmException ex) {
     LlmErrorCode code = ex.getErrorCode();

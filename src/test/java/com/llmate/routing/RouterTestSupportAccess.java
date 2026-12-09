@@ -1,0 +1,33 @@
+package com.llmate.routing;
+
+import com.llmate.config.LlmateProperties;
+import com.llmate.exception.LlmException;
+import com.llmate.gateway.LlmGateway;
+import com.llmate.provider.ProviderRegistry;
+
+/** Public bridge to the package-private {@link RouterTestSupport} for tests in other packages. */
+public final class RouterTestSupportAccess {
+
+    private RouterTestSupportAccess() {
+    }
+
+    public record Fixture(LlmGateway gateway, ProviderRegistry registry, LlmateProperties props, LlmRouter router,
+            RouterTestSupport.FakeAdapter adapter) {
+        public int callCount() {
+            return adapter.calls.size();
+        }
+    }
+
+    public static Fixture scripted(String id, String text) {
+        return of(new RouterTestSupport.FakeAdapter(id).thenOk(text));
+    }
+
+    public static Fixture failing(String id, LlmException e) {
+        return of(new RouterTestSupport.FakeAdapter(id).thenFail(e));
+    }
+
+    private static Fixture of(RouterTestSupport.FakeAdapter a) {
+        var rig = new RouterTestSupport.Rig().build(a);
+        return new Fixture(rig.gateway, rig.registry, rig.props, rig.router, a);
+    }
+}

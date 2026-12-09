@@ -47,7 +47,7 @@ public class ProviderRegistry {
         }
 
         adapters.forEach(adapter -> {
-            this.adapters.put(adapter.providerId(), adapter);
+            this.adapters.put(key(adapter.providerId()), adapter);
             log.info("LLMate [OK] Registered provider: [{}] {} | capabilities: {}",
                     adapter.providerId(),
                     adapter.displayName(),
@@ -59,7 +59,7 @@ public class ProviderRegistry {
     public Optional<LlmProviderAdapter> find(String providerId) {
         if (providerId == null)
             return Optional.empty();
-        return Optional.ofNullable(adapters.get(providerId));
+        return Optional.ofNullable(providerId == null ? null : adapters.get(key(providerId)));
     }
 
     /** Returns all registered adapters. */
@@ -69,7 +69,7 @@ public class ProviderRegistry {
 
     /** True if an adapter is registered for this provider ID. */
     public boolean contains(String providerId) {
-        return providerId != null && adapters.containsKey(providerId);
+        return providerId != null && adapters.containsKey(key(providerId));
     }
 
     /**
@@ -77,7 +77,7 @@ public class ProviderRegistry {
      * Useful for dynamically loaded providers or testing.
      */
     public void register(LlmProviderAdapter adapter) {
-        adapters.put(adapter.providerId(), adapter);
+        adapters.put(key(adapter.providerId()), adapter);
         log.info("LLMate [OK] Dynamically registered provider: [{}]", adapter.providerId());
     }
 
@@ -89,5 +89,10 @@ public class ProviderRegistry {
     /** Count of currently available (healthy) providers. */
     public long availableCount() {
         return adapters.values().stream().filter(LlmProviderAdapter::isAvailable).count();
+    }
+
+    /** Provider ids are matched case-insensitively ("OpenAI" == "openai"). */
+    private static String key(String providerId) {
+        return providerId.toLowerCase(java.util.Locale.ROOT);
     }
 }

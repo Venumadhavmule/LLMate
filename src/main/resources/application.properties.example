@@ -208,6 +208,42 @@ llmate.routing.fallbacks[0]=openai/gpt-4o-mini
 llmate.routing.fallbacks[1]=anthropic/claude-3-5-haiku-20241022
 llmate.routing.fallbacks[2]=ollama/llama3.2
 
+# ---------------------------------------------------------
+# Router: retries, fallback chains, strict resolution
+#   Retries are owned by the router (Spring AI's own retry is forced to 1 attempt).
+#   See _arnaud/README-router.md and _arnaud/DONE-router-parity-LiteLLM.md
+# ---------------------------------------------------------
+# Retries after the first attempt (default 2). Per failure kind: rate-limit, timeout, connection,
+# internal-server, service-unavailable, bad-gateway, bad-request, authentication, not-found, default
+#llmate.routing.retry.num-retries=2
+#llmate.routing.retry.per-error.rate-limit=4
+#llmate.routing.retry.per-group.fast.rate-limit=0
+#llmate.routing.retry.initial-delay=PT0.5S
+#llmate.routing.retry.max-delay=PT8S
+#llmate.routing.retry.jitter=PT0.75S
+#llmate.routing.retry.retry-after=PT0S
+#
+# Per-group fallback chains (key = model name as requested, or *). Entries: alias or provider/model.
+# The flat llmate.routing.fallbacks[] list above is the "*" chain.
+#llmate.routing.fallback-chains.gpt-4o[0]=anthropic/claude-3-5-sonnet-20241022
+#llmate.routing.fallback-chains.*[0]=ollama/llama3.2
+# Used only for a context-window overflow / a content-policy violation:
+#llmate.routing.context-window-fallbacks.gpt-4o-mini[0]=openai/gpt-4o
+#llmate.routing.content-policy-fallbacks.*[0]=mistral/mistral-large-latest
+#llmate.routing.max-fallbacks=5
+#llmate.routing.fallback-on-bad-request=true
+# Streams: continue on the next target even after text was sent (partial text passed as assistant prefix)
+#llmate.routing.mid-stream-fallback=false
+#
+# Resolution
+#llmate.routing.auto-detect-provider=true
+#llmate.routing.strict-resolution=false
+#llmate.routing.provider-default-models.ollama=llama3.2
+#
+# Failure injection for testing retries/fallbacks: send "providerOptions":
+#   {"mock_failure":"server_error|rate_limit|context_window|content_policy|auth|timeout","mock_failure_count":2}
+#llmate.testing.mocks-enabled=false
+
 
 # =========================================================
 # RESILIENCE CONFIGURATION

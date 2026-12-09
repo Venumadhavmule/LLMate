@@ -1,0 +1,205 @@
+package com.llmate.routing;
+
+import com.llmate.config.LlmateProperties;
+import com.llmate.exception.LlmException;
+import com.llmate.exception.LlmFailureKind;
+
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
+
+/**
+ * Failure memory of the router (simplified port of LiteLLM {@code health.rs} cooldown rule).
+ *
+ * <p>A target (key = {@code provider/model}) that keeps failing is put to sleep for the cooldown time
+ * and skipped when it is a <b>fallback</b> candidate. The primary target of a request is never skipped:
+ * with one candidate per group (no deployments yet) a cooldown there would turn into an outage
+ * (LiteLLM's single-deployment protection). Disabled by default ({@code llmate.routing.cooldown.enabled}).
+ *
+ * <p>Rule: only failures in {@link #cooldownRequired} count (429, 401, 402, 404, 408, every 5xx; never
+ * a bare connection error, never a caller error). A rate limit cools down at once; the others when
+ * more than {@code allowedFails} failures happened within the cooldown window. The cooldown lasts the
+ * provider's {@code Retry-After} when given (capped at {@code maxTime}), else the default time.
+ */
+public final class Cooldowns {
+
+    private final boolean enabled;
+    private final int allowedFails;
+    private final Duration time;
+    private final Duration maxTime;
+    private final Map<String, Integer> perErrorAllowedFails;
+    private final double failureRatio;
+    private final int ratioMinRequests;
+    private long lastSweep;
+    private volatile LongSupplier clockMillis = System::currentTimeMillis;
+
+    private final Map<String, Deque<Long>> failures = new ConcurrentHashMap<>();
+    private final Map<String, Long> until = new ConcurrentHashMap<>();
+    /** Per key: {minuteStart, requests, failures}; not cleared by a success (LiteLLM per-minute counters). */
+    private final Map<String, long[]> minute = new ConcurrentHashMap<>();
+
+    public Cooldowns(LlmateProperties props) {
+        LlmateProperties.CooldownConfig c = props.getRouting().getCooldown();
+        this.enabled = c.isEnabled();
+        this.allowedFails = Math.max(0, c.getAllowedFails());
+        this.time = c.getTime();
+        this.maxTime = c.getMaxTime();
+        this.failureRatio = c.getFailureRatio();
+        this.ratioMinRequests = Math.max(1, c.getRatioMinRequests());
+        this.perErrorAllowedFails = Map.copyOf(c.getPerErrorAllowedFails());
+    }
+
+    /** Drops expired cooldowns and failure windows so the maps stay bounded; runs at most once per window. */
+    private void sweep(long now) {
+        synchronized (this) {
+            if (now - lastSweep < Math.max(1000, time.toMillis())) {
+                return;
+            }
+            lastSweep = now;
+        }
+        until.values().removeIf(u -> u <= now);
+        minute.values().removeIf(m -> {
+            synchronized (m) {
+                return now - m[0] >= 60_000;
+            }
+        });
+        long windowStart = now - time.toMillis();
+        failures.entrySet().removeIf(e -> {
+            Deque<Long> q = e.getValue();
+            synchronized (q) {
+                return q.isEmpty() || q.peekLast() < windowStart;
+            }
+        });
+    }
+
+    /** Number of tracked keys (failure windows + active cooldowns); tests and diagnostics. */
+    int trackedKeys() {
+        return failures.size() + until.size(); // minute counters are swept after 60 s
+    }
+
+    public boolean enabled() {
+        return enabled;
+    }
+
+    /** Tests only: replace the clock. */
+    public void setClock(LongSupplier clockMillis) {
+        this.clockMillis = clockMillis;
+    }
+
+    /** LiteLLM {@code _is_cooldown_required}: which failures may cool a target down. */
+    static boolean cooldownRequired(LlmException f) {
+        LlmFailureKind k = f.failureKind();
+        int status = f.upstreamStatus();
+        if (k == LlmFailureKind.CONNECTION || k == LlmFailureKind.CONTEXT_WINDOW_EXCEEDED
+                || k == LlmFailureKind.CONTENT_POLICY) {
+            return false;
+        }
+        if (status < 0) {
+            return k == LlmFailureKind.RATE_LIMIT || k == LlmFailureKind.AUTHENTICATION
+                    || k == LlmFailureKind.NOT_FOUND || k == LlmFailureKind.TIMEOUT;
+        }
+        return status >= 500 || status == 429 || status == 401 || status == 402 || status == 404
+                || status == 408;
+    }
+
+    public void onSuccess(String key) {
+        if (!enabled) {
+            return;
+        }
+        count(key, clockMillis.getAsLong(), false);
+        failures.remove(key);
+        until.remove(key);
+    }
+
+    /** Counts a request in the key's current minute and returns {requests, failures}. */
+    private long[] count(String key, long now, boolean failed) {
+        long[] m = minute.computeIfAbsent(key, k -> new long[] {now, 0, 0});
+        synchronized (m) {
+            if (now - m[0] >= 60_000) {
+                m[0] = now;
+                m[1] = 0;
+                m[2] = 0;
+            }
+            m[1]++;
+            if (failed) {
+                m[2]++;
+            }
+            return new long[] {m[1], m[2]};
+        }
+    }
+
+    public void onFailure(String key, LlmException failure) {
+        if (!enabled) {
+            return;
+        }
+        long now = clockMillis.getAsLong();
+        if (!cooldownRequired(failure)) {
+            return;
+        }
+        sweep(now);
+        long[] rf = count(key, now, true);
+        boolean ratioTripped = failureRatio > 0 && rf[0] >= ratioMinRequests
+                && (double) rf[1] / rf[0] >= failureRatio;
+        int allowed = perErrorAllowedFails.getOrDefault(failure.failureKind().configKey(), allowedFails);
+        boolean immediate = failure.failureKind() == LlmFailureKind.RATE_LIMIT;
+        int count;
+        Deque<Long> q = failures.computeIfAbsent(key, k -> new ArrayDeque<>());
+        synchronized (q) {
+            long windowStart = now - time.toMillis();
+            while (!q.isEmpty() && q.peekFirst() < windowStart) {
+                q.pollFirst();
+            }
+            q.addLast(now);
+            count = q.size();
+        }
+        if (immediate || count > allowed || ratioTripped) {
+            Duration d = failure.retryAfter() != null ? failure.retryAfter() : time;
+            if (d.compareTo(maxTime) > 0) {
+                d = maxTime;
+            }
+            until.put(key, now + d.toMillis());
+        }
+    }
+
+    public boolean isCoolingDown(String key) {
+        if (!enabled) {
+            return false;
+        }
+        Long u = until.get(key);
+        if (u == null) {
+            return false;
+        }
+        if (clockMillis.getAsLong() >= u) {
+            until.remove(key, u);
+            return false;
+        }
+        return true;
+    }
+
+    /** Keys currently cooling down, restricted to one provider id ({@code provider/...}). */
+    public Map<String, Duration> activeFor(String providerId) {
+        Map<String, Duration> m = new java.util.TreeMap<>();
+        String prefix = providerId.toLowerCase() + "/";
+        active().forEach((k, d) -> {
+            if (k.toLowerCase().startsWith(prefix)) {
+                m.put(k, d);
+            }
+        });
+        return m;
+    }
+
+    /** Keys currently cooling down, with the remaining time. */
+    public Map<String, Duration> active() {
+        Map<String, Duration> m = new java.util.TreeMap<>();
+        long now = clockMillis.getAsLong();
+        until.forEach((k, u) -> {
+            if (u > now) {
+                m.put(k, Duration.ofMillis(u - now));
+            }
+        });
+        return m;
+    }
+}
