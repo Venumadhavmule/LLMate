@@ -175,10 +175,25 @@ public class RoutingMetrics {
 
     /** Cost of a served call, summed per provider and model ({@code llmate.cost.total}); unpriced calls are skipped. */
     public void cost(String provider, String model, double amount) {
+        cost(provider, model, amount, null);
+    }
+
+    /** As above, plus a {@code tenant} tag when the request names a tenant (no tag otherwise, to bound cardinality). */
+    public void cost(String provider, String model, double amount, String tenant) {
         if (registry != null && amount > 0) {
-            registry.counter("llmate.cost.total", "provider", String.valueOf(provider), "model", String.valueOf(model),
-                    "deployment", provider + "/" + model).increment(amount);
+            var tags = new java.util.ArrayList<>(java.util.List.of("provider", String.valueOf(provider),
+                    "model", String.valueOf(model), "deployment", provider + "/" + model));
+            if (tenant != null && !tenant.isBlank()) {
+                tags.add("tenant");
+                tags.add(tenant);
+            }
+            registry.counter("llmate.cost.total", tags.toArray(new String[0])).increment(amount);
         }
+    }
+
+    /** A call routed by the complexity router, per tier ({@code llmate.router.complexity}). */
+    public void complexity(String tier) {
+        count("llmate.router.complexity", "tier", tier);
     }
 
     private void count(String name, String... tags) {

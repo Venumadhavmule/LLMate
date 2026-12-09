@@ -770,13 +770,46 @@ class DeploymentGroupTest {
         routing.getComplexityTiers().put("reasoning", "big");
         var hello = com.llmate.model.LlmChatRequest.builder().model("auto").userMessage("hello").build();
         assertThat(s.router.preRoute(hello).getModel()).isEqualTo("fast");
+        assertThat(s.router.preRoute(hello).getComplexityTier()).isEqualTo("simple");
         var hard = com.llmate.model.LlmChatRequest.builder().model("AUTO")
                 .userMessage("Prove step by step, derive the general case, analyze the trade-off and the architecture ```def f(): pass```").build();
         assertThat(s.router.preRoute(hard).getModel()).isEqualTo("big");
         var other = com.llmate.model.LlmChatRequest.builder().model("big").userMessage("hello").build();
         assertThat(s.router.preRoute(other)).isSameAs(other);
+        assertThat(other.getComplexityTier()).isNull();
         routing.setComplexityEnabled(false);
         assertThat(s.router.preRoute(hello)).isSameAs(hello);
+    }
+
+    @Test
+    void complexityKeywordsAndWeightsAreConfigurable() {
+        var text = "please kubernetes this";
+        assertThat(ComplexityRouter.classify(text)).isEqualTo(ComplexityRouter.Tier.SIMPLE);
+        var sc = new ComplexityRouter.Scoring(java.util.Map.of("reasoning", List.of("Kubernetes")), java.util.Map.of("reasoning", 9));
+        assertThat(ComplexityRouter.classify(text, java.util.Map.of(), java.util.Map.of(), sc)).isEqualTo(ComplexityRouter.Tier.REASONING);
+        // an empty list keeps the built-in keywords
+        var empty = new ComplexityRouter.Scoring(java.util.Map.of("reasoning", List.of()), java.util.Map.of());
+        assertThat(ComplexityRouter.classify("prove it step by step please, analyze " + "x".repeat(200), java.util.Map.of(), java.util.Map.of(), empty))
+                .isNotEqualTo(ComplexityRouter.Tier.SIMPLE);
+    }
+
+    @Test
+    void complexityLlmClassifierOverridesAndFallsBackToTheHeuristic() {
+        Setup s = new Setup(0.1, entry("fast", "m-a", 1), entry("big", "m-b", 1));
+        var routing = s.props.getRouting();
+        routing.setComplexityEnabled(true);
+        routing.getComplexityTiers().put("simple", "fast");
+        routing.getComplexityTiers().put("complex", "big");
+        var hello = com.llmate.model.LlmChatRequest.builder().model("auto").userMessage("hello").build();
+        s.router.setComplexityClassifier(p -> "Complex.");
+        assertThat(s.router.preRoute(hello).getModel()).isEqualTo("fast"); // classifier=heuristic: not used
+        routing.setComplexityClassifier("llm");
+        assertThat(s.router.preRoute(hello).getModel()).isEqualTo("big");
+        s.router.setComplexityClassifier(p -> { throw new IllegalStateException("down"); });
+        assertThat(s.router.preRoute(hello).getModel()).isEqualTo("fast");
+        s.router.setComplexityClassifier(p -> "no idea");
+        assertThat(s.router.preRoute(hello).getModel()).isEqualTo("fast");
+        assertThat(ComplexityRouter.parseTier("It is MEDIUM")).isEqualTo(ComplexityRouter.Tier.MEDIUM);
     }
 
     @Test

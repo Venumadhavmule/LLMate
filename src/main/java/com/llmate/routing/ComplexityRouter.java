@@ -24,28 +24,115 @@ public final class ComplexityRouter {
 
     private ComplexityRouter() { }
 
+    /**
+     * Per-dimension keyword lists ({@code code}, {@code reasoning}, {@code simple}) and integer weights
+     * ({@code code} 1, {@code reasoning} 2 per match up to 2 matches, {@code multistep} 1, {@code simple} -1); a
+     * missing or empty entry keeps the default.
+     */
+    public record Scoring(Map<String, List<String>> keywords, Map<String, Integer> weights) {
+        static final Scoring DEFAULT = new Scoring(Map.of(), Map.of());
+
+        public Scoring {
+            keywords = keywords == null ? Map.of() : keywords;
+            weights = weights == null ? Map.of() : weights;
+        }
+
+        List<String> words(String dim, List<String> dflt) {
+            List<String> l = keywords.get(dim);
+            if (l == null) {
+                return dflt;
+            }
+            List<String> clean = l.stream().filter(k -> k != null && !k.isBlank()).map(k -> k.toLowerCase(Locale.ROOT)).toList();
+            return clean.isEmpty() ? dflt : clean;
+        }
+
+        int weight(String dim, int dflt) {
+            return weights.getOrDefault(dim, dflt);
+        }
+    }
+
     /** Score of a prompt: higher is harder. */
     static int score(String text) {
+        return score(text, Scoring.DEFAULT);
+    }
+
+    static int score(String text, Scoring sc) {
         String t = text == null ? "" : text.toLowerCase(Locale.ROOT);
         int tokens = t.length() / 4;
         int s = tokens < 30 ? -1 : tokens > 2000 ? 2 : tokens > 400 ? 1 : 0;
-        if (CODE.stream().anyMatch(t::contains)) {
-            s += 1;
+        if (sc.words("code", CODE).stream().anyMatch(t::contains)) {
+            s += sc.weight("code", 1);
         }
-        long reasoning = REASONING.stream().filter(t::contains).count();
-        s += (int) Math.min(reasoning, 2) * 2;
+        long reasoning = sc.words("reasoning", REASONING).stream().filter(t::contains).count();
+        s += (int) Math.min(reasoning, 2) * sc.weight("reasoning", 2);
         if (t.matches("(?s).*(^|\\n)\\s*(1[.)]|- ).*\\n\\s*(2[.)]|- ).*") || t.contains("first,") && t.contains("then")) {
-            s += 1;
+            s += sc.weight("multistep", 1);
         }
-        if (SIMPLE.stream().anyMatch(t::contains) && tokens < 60) {
-            s -= 1;
+        if (sc.words("simple", SIMPLE).stream().anyMatch(t::contains) && tokens < 60) {
+            s += sc.weight("simple", -1);
         }
         return s;
     }
 
     public static Tier classify(String text) {
-        int s = score(text);
-        return s <= 0 ? Tier.SIMPLE : s <= 2 ? Tier.MEDIUM : s <= 4 ? Tier.COMPLEX : Tier.REASONING;
+        return classify(text, Map.of(), Map.of());
+    }
+
+    /**
+     * As {@link #classify(String)} with {@code boundaries} ({@code simple-medium}, {@code medium-complex},
+     * {@code complex-reasoning}: the highest score of the lower tier) and {@code keywordRules} (tier name to keywords;
+     * a prompt containing one is at least that tier).
+     */
+    public static Tier classify(String text, Map<String, Integer> boundaries, Map<String, List<String>> keywordRules) {
+        return classify(text, boundaries, keywordRules, Scoring.DEFAULT);
+    }
+
+    /** As above, with configurable scoring keywords and weights. */
+    public static Tier classify(String text, Map<String, Integer> boundaries, Map<String, List<String>> keywordRules, Scoring scoring) {
+        int s = score(text, scoring);
+        Tier t = s <= boundaries.getOrDefault("simple-medium", 0) ? Tier.SIMPLE
+                : s <= boundaries.getOrDefault("medium-complex", 2) ? Tier.MEDIUM
+                : s <= boundaries.getOrDefault("complex-reasoning", 4) ? Tier.COMPLEX : Tier.REASONING;
+        String lower = text == null ? "" : text.toLowerCase(Locale.ROOT);
+        for (Map.Entry<String, List<String>> r : keywordRules.entrySet()) {
+            for (Tier candidate : Tier.values()) {
+                if (candidate.name().equalsIgnoreCase(r.getKey()) && candidate.ordinal() > t.ordinal()
+                        && r.getValue().stream().anyMatch(k -> k != null && !k.isBlank() && lower.contains(k.toLowerCase(Locale.ROOT)))) {
+                    t = candidate;
+                }
+            }
+        }
+        return t;
+    }
+
+    /** First tier name found in an LLM answer (case-insensitive), or null. */
+    public static Tier parseTier(String answer) {
+        if (answer == null) {
+            return null;
+        }
+        String a = answer.toLowerCase(Locale.ROOT);
+        Tier best = null;
+        int at = Integer.MAX_VALUE;
+        for (Tier t : Tier.values()) {
+            int i = a.indexOf(t.name().toLowerCase(Locale.ROOT));
+            if (i >= 0 && i < at) {
+                best = t;
+                at = i;
+            }
+        }
+        return best;
+    }
+
+    /** The last {@code n} user messages, oldest first, joined by a line break. */
+    public static String lastUserTexts(LlmChatRequest request, int n) {
+        java.util.ArrayDeque<String> out = new java.util.ArrayDeque<>();
+        List<LlmMessage> m = request.getMessages();
+        for (int i = m.size() - 1; i >= 0 && out.size() < n; i--) {
+            if (m.get(i).getRole() == MessageRole.USER && m.get(i).getContent() != null) {
+                out.addFirst(m.get(i).getContent());
+            }
+        }
+        return String.join("\n", out);
     }
 
     /** Text of the last user message ("" when none). */

@@ -30,7 +30,17 @@ class SharedStoreConfigurationTest {
     @Test
     void anUnknownTypeFailsAtStartup() {
         assertThatThrownBy(() -> new SharedStoreConfiguration().sharedStore(props("mongo"), none()))
-                .hasMessageContaining("memory, redis, custom");
+                .hasMessageContaining("memory, redis, jdbc, custom");
+    }
+
+    @Test
+    void jdbcTypeBuildsAStoreFromItsUrlAndNeedsOneOrADataSource() {
+        LlmateProperties p = props("jdbc");
+        assertThatThrownBy(() -> new SharedStoreConfiguration().sharedStore(p, none())).hasMessageContaining("llmate.store.jdbc.url");
+        p.getStore().getJdbc().setUrl("jdbc:h2:mem:cfg" + System.nanoTime() + ";MODE=PostgreSQL;DB_CLOSE_DELAY=-1");
+        var g = new SharedStoreConfiguration().sharedStore(p, none());
+        g.set("a", "1", null);
+        assertThat(g.get("a")).contains("1");
     }
 
     @Test

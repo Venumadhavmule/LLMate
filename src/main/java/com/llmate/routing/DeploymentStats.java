@@ -92,6 +92,13 @@ public final class DeploymentStats {
         this.clock = clockMillis;
     }
 
+    private volatile Runnable onEnd = () -> { };
+
+    /** Called after every {@link #end}: lets a wait line re-check without polling. */
+    public void onEnd(Runnable r) {
+        this.onEnd = r == null ? () -> { } : r;
+    }
+
     public void begin(String key) {
         record(requests, key, 1);
         addDailyRequest(key);
@@ -110,6 +117,7 @@ public final class DeploymentStats {
             latency.compute(key, (k, cur) -> cur == null ? new double[] { latencyMillis, now }
                     : new double[] { ALPHA * latencyMillis + (1 - ALPHA) * cur[0], now });
         }
+        onEnd.run();
     }
 
     /** Adds tokens used by a finished call to the per-minute total of the deployment. */

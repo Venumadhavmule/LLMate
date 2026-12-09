@@ -61,6 +61,10 @@ public class AnthropicProviderAdapter implements LlmProviderAdapter {
 
     private final String id;
 
+    private final String probeBaseUrl;
+
+    private final String probeKey;
+
     /** One deployment of a model group: own key / base URL. */
     public AnthropicProviderAdapter(com.llmate.routing.Deployment d) {
         this(d, null);
@@ -69,6 +73,8 @@ public class AnthropicProviderAdapter implements LlmProviderAdapter {
     /** {@code httpTimeout} (nullable) is the hard timeout of the SDK client. */
     public AnthropicProviderAdapter(com.llmate.routing.Deployment d, java.time.Duration httpTimeout) {
         this.id = d.id();
+        this.probeBaseUrl = d.baseUrl();
+        this.probeKey = d.apiKey();
         AnthropicChatOptions.Builder ob = AnthropicChatOptions.builder();
         ob.baseUrl(d.baseUrl()).apiKey(d.apiKey()).maxRetries(0).model(d.model());
         if (httpTimeout != null) {
@@ -76,6 +82,12 @@ public class AnthropicProviderAdapter implements LlmProviderAdapter {
         }
         this.chatModel = AnthropicChatModel.builder().options(ob.build()).build();
         log.info("LLMate >> Anthropic deployment {} ready -> {}", id, d.baseUrl());
+    }
+
+    /** Health probe of a deployment: {@code GET {base-url}/v1/models}. */
+    @Override
+    public boolean isAvailable() {
+        return com.llmate.provider.ModelsProbe.isUpAnthropic(probeBaseUrl, probeKey, java.time.Duration.ofSeconds(5));
     }
 
     /** Factory for provider type {@code anthropic}. */
@@ -100,6 +112,8 @@ public class AnthropicProviderAdapter implements LlmProviderAdapter {
     @org.springframework.beans.factory.annotation.Autowired
     public AnthropicProviderAdapter(AnthropicChatModel chatModel) {
         this.id = "anthropic";
+        this.probeBaseUrl = null; // the global adapter is not probed
+        this.probeKey = null;
         this.chatModel = chatModel;
         log.info("LLMate >> Anthropic provider ready");
     }

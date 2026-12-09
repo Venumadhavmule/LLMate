@@ -24,18 +24,26 @@ public record RoutingDecision(
         int retries,
         LlmFailureKind error,
         Double cost,
-        List<java.util.Map<String, String>> candidates
+        List<java.util.Map<String, String>> candidates,
+        String complexityTier
 ) {
+    /** With candidates, no complexity tier. */
+    public RoutingDecision(String operation, String requested, List<String> keys, String primary, List<String> attempted,
+                           String served, int fallbackDepth, int retries, LlmFailureKind error, Double cost,
+                           List<java.util.Map<String, String>> candidates) {
+        this(operation, requested, keys, primary, attempted, served, fallbackDepth, retries, error, cost, candidates, null);
+    }
+
     /** With cost, no candidates. */
     public RoutingDecision(String operation, String requested, List<String> keys, String primary, List<String> attempted,
                            String served, int fallbackDepth, int retries, LlmFailureKind error, Double cost) {
-        this(operation, requested, keys, primary, attempted, served, fallbackDepth, retries, error, cost, null);
+        this(operation, requested, keys, primary, attempted, served, fallbackDepth, retries, error, cost, null, null);
     }
 
     /** Without cost (unpriced or not known). */
     public RoutingDecision(String operation, String requested, List<String> keys, String primary, List<String> attempted,
                            String served, int fallbackDepth, int retries, LlmFailureKind error) {
-        this(operation, requested, keys, primary, attempted, served, fallbackDepth, retries, error, null, null);
+        this(operation, requested, keys, primary, attempted, served, fallbackDepth, retries, error, null, null, null);
     }
 
 
@@ -49,7 +57,7 @@ public record RoutingDecision(
     public String toLogLine() {
         return "LLMate decision: op=" + operation + " requested='" + requested + "' keys=" + keys
                 + " primary=" + primary + " attempted=" + attempted + " served=" + served
-                + " fallbackDepth=" + fallbackDepth + " retries=" + retries + " error=" + error + (cost == null ? "" : " cost=" + cost)
+                + " fallbackDepth=" + fallbackDepth + " retries=" + retries + " error=" + error + (cost == null ? "" : " cost=" + cost) + (complexityTier == null ? "" : " tier=" + complexityTier)
                 + (candidates.isEmpty() ? "" : " candidates=" + candidates);
     }
 }

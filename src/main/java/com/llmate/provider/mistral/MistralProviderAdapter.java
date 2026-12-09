@@ -52,6 +52,10 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
 
   private final String id;
 
+  private final String probeBaseUrl;
+
+  private final String probeKey;
+
   /** One deployment of a model group: own key / base URL (chat and streaming only). */
   public MistralProviderAdapter(com.llmate.routing.Deployment d) {
     this(d, null);
@@ -60,6 +64,8 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
   /** {@code httpTimeout} (nullable) is the hard timeout of the blocking and the streaming HTTP clients. */
   public MistralProviderAdapter(com.llmate.routing.Deployment d, java.time.Duration httpTimeout) {
     this.id = d.id();
+    this.probeBaseUrl = d.baseUrl();
+    this.probeKey = d.apiKey();
     var ab = org.springframework.ai.mistralai.api.MistralAiApi.builder().baseUrl(d.baseUrl()).apiKey(d.apiKey());
     if (httpTimeout != null) {
       ab.restClientBuilder(com.llmate.provider.HttpTimeouts.restClient(httpTimeout))
@@ -72,6 +78,12 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
         .options(MistralAiChatOptions.builder().model(d.model()).build())
         .build();
     log.info("LLMate >> Mistral AI deployment {} ready -> {}", id, d.baseUrl());
+  }
+
+  /** Health probe of a deployment: {@code GET {base-url}/models}. */
+  @Override
+  public boolean isAvailable() {
+    return com.llmate.provider.ModelsProbe.isUp(probeBaseUrl, probeKey, java.time.Duration.ofSeconds(5));
   }
 
   /** Factory for provider type {@code mistral}. */
@@ -97,6 +109,8 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
   public MistralProviderAdapter(
       MistralAiChatModel chatModel) {
     this.id = "mistral";
+    this.probeBaseUrl = null; // the global adapter is not probed
+    this.probeKey = null;
     this.chatModel = chatModel;
     log.info("LLMate >> Mistral AI provider ready");
   }

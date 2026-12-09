@@ -82,4 +82,13 @@ class CacheTokenCostTest {
         assertThat(above.input()).isCloseTo(1001 * 3 / 1e6, within(1e-12));
         assertThat(above.output()).isCloseTo(100 * 6 / 1e6, within(1e-12));
     }
+
+    @Test
+    void groupPricingGivesTheRangeOfThePricedDeployments() {
+        var r = CostCalculator.groupPricing(java.util.Arrays.asList(new double[] {1, 4}, null, new double[] {3, 2}), 3);
+        org.assertj.core.api.Assertions.assertThat(r).containsEntry("pricedDeployments", 2).containsEntry("deployments", 3)
+                .containsEntry("inputCostPerMillion", java.util.Map.of("min", 1.0, "max", 3.0))
+                .containsEntry("outputCostPerMillion", java.util.Map.of("min", 2.0, "max", 4.0));
+        org.assertj.core.api.Assertions.assertThat(CostCalculator.groupPricing(java.util.Arrays.asList((double[]) null), 1)).isNull();
+    }
 }

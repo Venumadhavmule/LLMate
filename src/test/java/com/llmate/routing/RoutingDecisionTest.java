@@ -46,4 +46,12 @@ class RoutingDecisionTest {
         assertTrue(d.toLogLine().contains("candidates=[{"));
         assertEquals(List.of(), new RoutingDecision("chat", "g", null, "p/m", null, "p/m", 0, 0, null).candidates());
     }
+
+    @Test
+    void complexityTierIsLoggedOnlyWhenSet() {
+        var d = new RoutingDecision("chat", "g", null, "p/m", null, "p/m", 0, 0, null, null, null, "simple");
+        assertEquals("simple", d.complexityTier());
+        assertTrue(d.toLogLine().contains("tier=simple"));
+        assertFalse(new RoutingDecision("chat", "g", null, "p/m", null, "p/m", 0, 0, null).toLogLine().contains("tier="));
+    }
 }

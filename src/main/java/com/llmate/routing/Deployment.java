@@ -31,6 +31,48 @@ public record Deployment(String id, String group, String providerType, String mo
         this(id, group, providerType, model, apiKey, baseUrl, weight, 1, 0, 0, 0, null);
     }
 
+    /** Builder with the defaults of the short constructor (weight 1, order 1, no limits, no tags). */
+    public static Builder builder(String id, String group, String providerType, String model) {
+        return new Builder(id, group, providerType, model);
+    }
+
+    /** A builder holding this deployment's values. */
+    public Builder toBuilder() {
+        return new Builder(id, group, providerType, model).apiKey(apiKey).baseUrl(baseUrl).weight(weight).order(order)
+                .maxParallelRequests(maxParallelRequests).rpm(rpm).tpm(tpm).cooldownTime(cooldownTime).tags(tags);
+    }
+
+    public static final class Builder {
+        private final String id, group, providerType, model;
+        private String apiKey, baseUrl;
+        private double weight = 1;
+        private int order = 1, maxParallelRequests, rpm, tpm;
+        private java.time.Duration cooldownTime;
+        private java.util.Set<String> tags;
+
+        private Builder(String id, String group, String providerType, String model) {
+            this.id = id;
+            this.group = group;
+            this.providerType = providerType;
+            this.model = model;
+        }
+
+        public Builder apiKey(String v) { apiKey = v; return this; }
+        public Builder baseUrl(String v) { baseUrl = v; return this; }
+        public Builder weight(double v) { weight = v; return this; }
+        public Builder order(int v) { order = v; return this; }
+        public Builder maxParallelRequests(int v) { maxParallelRequests = v; return this; }
+        public Builder rpm(int v) { rpm = v; return this; }
+        public Builder tpm(int v) { tpm = v; return this; }
+        public Builder cooldownTime(java.time.Duration v) { cooldownTime = v; return this; }
+        public Builder tags(java.util.Set<String> v) { tags = v; return this; }
+
+        public Deployment build() {
+            return new Deployment(id, group, providerType, model, apiKey, baseUrl, weight, order,
+                    maxParallelRequests, rpm, tpm, cooldownTime, tags);
+        }
+    }
+
     /** The implicit wildcard deployment of a provider (id = provider id, group {@code provider/*}, any model). */
     public static Deployment wildcard(String providerId) {
         return new Deployment(providerId, providerId + "/*", providerId, "*", null, null, 1);

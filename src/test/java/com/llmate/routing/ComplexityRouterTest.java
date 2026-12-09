@@ -32,6 +32,21 @@ class ComplexityRouterTest {
     }
 
     @Test
+    void boundariesAndKeywordRulesAreConfigurable() {
+        assertThat(ComplexityRouter.classify("hello", Map.of(), Map.of())).isEqualTo(SIMPLE);
+        assertThat(ComplexityRouter.classify("hello", Map.of("simple-medium", -5), Map.of())).isEqualTo(MEDIUM);
+        assertThat(ComplexityRouter.classify("hello there", Map.of(), Map.of("complex", java.util.List.of("GDPR")))).isEqualTo(SIMPLE);
+        assertThat(ComplexityRouter.classify("hello about gdpr", Map.of(), Map.of("complex", java.util.List.of("GDPR")))).isEqualTo(COMPLEX);
+    }
+
+    @Test
+    void severalLastUserMessagesCanBeScoredTogether() {
+        LlmChatRequest r = LlmChatRequest.builder().model("auto").userMessage("one").userMessage("two").userMessage("three").build();
+        assertThat(ComplexityRouter.lastUserTexts(r, 2)).isEqualTo("two\nthree");
+        assertThat(ComplexityRouter.lastUserTexts(r, 10)).isEqualTo("one\ntwo\nthree");
+    }
+
+    @Test
     void lastUserTextIsUsed() {
         LlmChatRequest r = LlmChatRequest.builder().model("auto").userMessage("first").userMessage("second").build();
         assertThat(ComplexityRouter.lastUserText(r)).isEqualTo("second");

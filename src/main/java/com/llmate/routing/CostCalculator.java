@@ -51,4 +51,23 @@ public final class CostCalculator {
         return new Cost(plain * price[0] / 1_000_000d, usage.getCompletionTokens() * price[1] / 1_000_000d,
                 read * readPrice / 1_000_000d, write * writePrice / 1_000_000d);
     }
+
+    /**
+     * Price range of a model group (LiteLLM {@code model_group_pricing}): min / max input and output price per million
+     * tokens over the priced deployments, and how many are priced; null when none is.
+     */
+    public static java.util.Map<String, Object> groupPricing(java.util.List<double[]> prices, int deployments) {
+        var priced = prices.stream().filter(p -> p != null && p.length >= 2).toList();
+        if (priced.isEmpty()) {
+            return null;
+        }
+        var m = new java.util.LinkedHashMap<String, Object>();
+        m.put("inputCostPerMillion", java.util.Map.of("min", priced.stream().mapToDouble(p -> p[0]).min().getAsDouble(),
+                "max", priced.stream().mapToDouble(p -> p[0]).max().getAsDouble()));
+        m.put("outputCostPerMillion", java.util.Map.of("min", priced.stream().mapToDouble(p -> p[1]).min().getAsDouble(),
+                "max", priced.stream().mapToDouble(p -> p[1]).max().getAsDouble()));
+        m.put("pricedDeployments", priced.size());
+        m.put("deployments", deployments);
+        return m;
+    }
 }

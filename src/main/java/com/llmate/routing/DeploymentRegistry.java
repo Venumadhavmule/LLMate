@@ -63,6 +63,28 @@ public class DeploymentRegistry {
     private int dynamicGroups;
     private final DoubleSupplier random;
     private final SelectionStrategy strategy;
+    private final String customName;
+    private final Map<String, String> groupCustomNames = new HashMap<>();
+    private volatile Map<String, DeploymentSelector> selectors = Map.of();
+
+    /** Spring injects every {@link DeploymentSelector} bean by bean name (none is required). */
+    @Autowired(required = false)
+    public void setSelectors(Map<String, DeploymentSelector> selectors) {
+        this.selectors = selectors == null ? Map.of() : Map.copyOf(selectors);
+    }
+
+    /** The selector bean of a group's {@code custom:<name>} strategy; fails when it is configured but absent. */
+    private DeploymentSelector selectorOf(String group) {
+        String name = groupCustomNames.getOrDefault(group == null ? "" : group.toLowerCase(Locale.ROOT), customName);
+        if (name == null) {
+            return null;
+        }
+        DeploymentSelector s = selectors.get(name);
+        if (s == null) {
+            throw new IllegalStateException("llmate.routing.strategy: no DeploymentSelector bean named '" + name + "'");
+        }
+        return s;
+    }
     /** group (lower case) to its own strategy; groups not listed use {@link #strategy}. */
     private final Map<String, SelectionStrategy> groupStrategies = new HashMap<>();
     private final DeploymentStats stats = new DeploymentStats();
@@ -78,6 +100,8 @@ public class DeploymentRegistry {
     private final boolean endpointsFromCatalog;
     private final boolean weightedFailover;
     private final long affinityTtlMs;
+    private final boolean promptCacheAffinity;
+    private final long promptCacheTtlMs;
 
     record Entry(Deployment deployment, ProviderResolution resolution) { }
 
@@ -91,8 +115,11 @@ public class DeploymentRegistry {
         this.random = random;
         this.catalog = ModelCatalog.load(props.getRouting().isModelCatalogEnabled(), props.getRouting().getModelCatalogFile());
         this.affinityEnabled = props.getRouting().isAffinityEnabled();
+        this.promptCacheAffinity = props.getRouting().isPromptCacheAffinity();
+        this.promptCacheTtlMs = props.getRouting().getPromptCacheTtl() == null ? 0 : props.getRouting().getPromptCacheTtl().toMillis();
         this.affinityTtlMs = props.getRouting().getAffinityTtl() == null ? 0 : props.getRouting().getAffinityTtl().toMillis();
         this.strategy = SelectionStrategy.parse(props.getRouting().getStrategy());
+        this.customName = SelectionStrategy.customName(props.getRouting().getStrategy());
         Double lb = props.getRouting().getStrategyArgs().get("latency-buffer");
         if (lb != null && lb < 0) {
             throw new IllegalStateException("llmate.routing.strategy-args.latency-buffer must be >= 0");
@@ -106,7 +133,12 @@ public class DeploymentRegistry {
         this.endpointsFromCatalog = props.getRouting().isEndpointsFromCatalog();
         this.weightedFailover = props.getRouting().isWeightedFailover();
         props.getRouting().getGroupStrategy().forEach((g, v) ->
-                groupStrategies.put(g.toLowerCase(Locale.ROOT), SelectionStrategy.parse(v)));
+                {
+                    groupStrategies.put(g.toLowerCase(Locale.ROOT), SelectionStrategy.parse(v));
+                    if (SelectionStrategy.customName(v) != null) {
+                        groupCustomNames.put(g.toLowerCase(Locale.ROOT), SelectionStrategy.customName(v));
+                    }
+                });
         try {
             stats.setDailyResetOffset(Duration.between(java.time.LocalTime.MIDNIGHT,
                     java.time.LocalTime.parse(props.getRouting().getDailyResetTime())));
@@ -211,8 +243,7 @@ public class DeploymentRegistry {
                 for (Entry e : members) {
                     Deployment d = e.deployment();
                     if (rg.isPriorityMode()) {
-                        d = new Deployment(d.id(), d.group(), d.providerType(), d.model(), d.apiKey(), d.baseUrl(),
-                                d.weight(), priority, d.maxParallelRequests(), d.rpm(), d.tpm(), d.cooldownTime(), d.tags());
+                        d = d.toBuilder().order(priority).build();
                     }
                     var r = e.resolution();
                     union.add(new Entry(d, new ProviderResolution(r.adapter(), r.resolvedProvider(), r.resolvedModel(), name)));
@@ -258,11 +289,13 @@ public class DeploymentRegistry {
         if (e.getCooldownTime() != null && (e.getCooldownTime().isNegative() || e.getCooldownTime().isZero())) {
             throw new IllegalStateException(where + ": 'cooldown-time' must be > 0");
         }
-        Deployment d = new Deployment(id, group, f.providerType(), e.getModel().trim(), e.getApiKey(),
-                e.getBaseUrl().trim(), effectiveWeight(e), e.getOrder(),
-                e.getMaxParallelRequests(), e.getRpm(), e.getTpm(), e.getCooldownTime(),
-                e.getTags().stream().filter(t -> t != null && !t.isBlank())
-                        .map(t -> t.trim().toLowerCase(Locale.ROOT)).collect(java.util.stream.Collectors.toSet()));
+        Deployment d = Deployment.builder(id, group, f.providerType(), e.getModel().trim())
+                .apiKey(e.getApiKey()).baseUrl(e.getBaseUrl().trim()).weight(effectiveWeight(e)).order(e.getOrder())
+                .maxParallelRequests(e.getMaxParallelRequests()).rpm(e.getRpm()).tpm(e.getTpm())
+                .cooldownTime(e.getCooldownTime())
+                .tags(e.getTags().stream().filter(t -> t != null && !t.isBlank())
+                        .map(t -> t.trim().toLowerCase(Locale.ROOT)).collect(java.util.stream.Collectors.toSet()))
+                .build();
         java.time.Duration hardLimit = e.getTimeout() != null && !e.getTimeout().isNegative() && !e.getTimeout().isZero()
                 ? e.getTimeout() : null;
         LlmProviderAdapter adapter = f.create(d, hardLimit);
@@ -508,6 +541,37 @@ public class DeploymentRegistry {
         return false;
     }
 
+    /**
+     * Creates, on first use, the one-deployment group {@code provider/model} around the already configured adapter of
+     * {@code provider} (LiteLLM's implicit {@code provider/*} deployment). Its stats / cooldown key is the same
+     * {@code provider/model} as the plain route had. False when the provider is not registered, the name already is a
+     * group, or the cap of dynamic groups is reached.
+     */
+    public synchronized boolean materializeImplicit(String shorthand) {
+        if (shorthand == null || shorthand.indexOf('/') <= 0 || shorthand.endsWith("/")) {
+            return false;
+        }
+        String key = shorthand.toLowerCase(Locale.ROOT);
+        if (byGroup.containsKey(key)) {
+            return true;
+        }
+        if (dynamicGroups >= MAX_DYNAMIC_GROUPS) {
+            return false;
+        }
+        String provider = key.substring(0, key.indexOf('/'));
+        String model = shorthand.substring(shorthand.indexOf('/') + 1);
+        Optional<LlmProviderAdapter> adapter = providers.find(provider);
+        if (adapter.isEmpty() || !ids.add(key)) {
+            return false;
+        }
+        Deployment d = Deployment.builder(key, key, adapter.get().providerId(), model).build();
+        Map<String, List<Entry>> copy = new LinkedHashMap<>(byGroup);
+        copy.put(key, List.of(new Entry(d, new ProviderResolution(adapter.get(), adapter.get().providerId(), model, key))));
+        byGroup = copy;
+        dynamicGroups++;
+        return true;
+    }
+
     public Set<String> groups() {
         return Collections.unmodifiableSet(byGroup.keySet());
     }
@@ -597,8 +661,23 @@ public class DeploymentRegistry {
         // soft parallel / rpm / tpm caps: skip saturated deployments while others are free (safety net: never empty the pool)
         List<Entry> free = pool.stream().filter(e -> !saturated(e)).toList();
         pool = free.isEmpty() ? pool : free;
+        pool = customFilters(group, pool);
         int tier = pool.stream().mapToInt(e -> e.deployment().order()).min().orElse(1);
-        pool = narrow(override != null ? override : strategyOf(group), pool.stream().filter(e -> e.deployment().order() == tier).toList());
+        SelectionStrategy chosen = override != null ? override : strategyOf(group);
+        pool = narrow(chosen, pool.stream().filter(e -> e.deployment().order() == tier).toList());
+        if (chosen == SelectionStrategy.CUSTOM) {
+            DeploymentSelector sel = selectorOf(group);
+            if (sel != null) {
+                final List<Entry> narrowed = pool;
+                var picked = sel.select(group, narrowed.stream().map(Entry::deployment).toList());
+                List<Entry> one = picked.map(dep -> narrowed.stream().filter(e -> e.deployment().id().equals(dep.id())).toList())
+                        .orElse(List.of());
+                if (one.isEmpty()) {
+                    throw new com.llmate.exception.LlmNoProviderFoundException(null, group);
+                }
+                return Optional.of(one.get(0).resolution());
+            }
+        }
         double total = pool.stream().mapToDouble(e -> weightOf(e, weights)).sum();
         double x = random.getAsDouble() * total;
         for (Entry e : pool) {
@@ -608,6 +687,51 @@ public class DeploymentRegistry {
             }
         }
         return Optional.of(pool.get(pool.size() - 1).resolution());
+    }
+
+    private volatile List<CandidateFilter> candidateFilters = List.of();
+
+    /** Spring injects every {@link CandidateFilter} bean (none is required). */
+    @Autowired(required = false)
+    public void setCandidateFilters(List<CandidateFilter> filters) {
+        this.candidateFilters = filters == null ? List.of() : List.copyOf(filters);
+    }
+
+    /** Applies the {@link CandidateFilter} beans in order; an empty answer fails the pick. */
+    private List<Entry> customFilters(String group, List<Entry> pool) {
+        List<CandidateFilter> fs = candidateFilters;
+        if (fs.isEmpty()) {
+            return pool;
+        }
+        List<Entry> cur = pool;
+        for (CandidateFilter f : fs) {
+            Set<String> keep = new java.util.HashSet<>();
+            for (Deployment d : f.filter(group, cur.stream().map(Entry::deployment).toList())) {
+                keep.add(d.id());
+            }
+            cur = cur.stream().filter(e -> keep.contains(e.deployment().id())).toList();
+            if (cur.isEmpty()) {
+                throw new com.llmate.exception.LlmNoProviderFoundException(null, group);
+            }
+        }
+        return cur;
+    }
+
+    /**
+     * True when {@code group} exists and every deployment a pick could choose (tags, then healthy ones) is at a soft
+     * cap: the case where {@link #pick} falls back to a saturated deployment and a queue would rather wait.
+     */
+    public boolean groupBlocked(String group, Predicate<String> coolingDown, Set<String> requestTags) {
+        List<Entry> all = byGroup.get(group == null ? "" : group.toLowerCase(Locale.ROOT));
+        if (all == null || all.isEmpty()) {
+            return false;
+        }
+        if (requestTags != null && !requestTags.isEmpty()) {
+            all = filterByTags(all, requestTags);
+        }
+        List<Entry> healthy = all.stream().filter(e -> !coolingDown.test(e.resolution().describe())).toList();
+        List<Entry> pool = healthy.isEmpty() ? all : healthy;
+        return !pool.isEmpty() && pool.stream().allMatch(this::saturated);
     }
 
     /** A deployment of a group and why it is (not) a candidate of the next pick. */
@@ -716,7 +840,7 @@ public class DeploymentRegistry {
     /** Keeps the candidates the strategy prefers; the weighted random pick then breaks the ties. */
     private List<Entry> narrow(SelectionStrategy strategy, List<Entry> pool) {
         return switch (strategy) {
-            case SIMPLE_SHUFFLE -> pool;
+            case SIMPLE_SHUFFLE, CUSTOM -> pool;
             case LEAST_BUSY -> {
                 int min = pool.stream().mapToInt(e -> stats.inFlight(e.resolution().describe())).min().orElse(0);
                 yield pool.stream().filter(e -> stats.inFlight(e.resolution().describe()) == min).toList();
@@ -746,6 +870,19 @@ public class DeploymentRegistry {
     public boolean affinityEnabled() {
         return affinityEnabled && affinityTtlMs > 0;
     }
+
+    /** True when prompt-prefix pins are on ({@code llmate.routing.prompt-cache-affinity}). */
+    public boolean promptCacheAffinity() {
+        return promptCacheTtlMs > 0 && promptCacheAffinity;
+    }
+
+    /** True when a pin key of either kind can be stored. */
+    public boolean anyAffinity() {
+        return affinityEnabled() || promptCacheAffinity();
+    }
+
+    /** Prefix of the pin keys derived from a prompt prefix (never a client session id: those are trimmed, this is internal). */
+    public static final String PROMPT_KEY = "~pc~";
 
     private static String pinKey(String group, String session) {
         return (group == null ? "" : group.toLowerCase(Locale.ROOT)) + "\u0000" + session;
@@ -778,18 +915,21 @@ public class DeploymentRegistry {
 
     /** Pins {@code session} to {@code target} (a deployment of {@code group}) for the affinity TTL. */
     public void pin(String group, String session, ProviderResolution target) {
-        if (!affinityEnabled() || target == null || target.group() == null || !target.group().equalsIgnoreCase(group)) {
+        boolean prompt = session != null && session.startsWith(PROMPT_KEY);
+        if (!(prompt ? promptCacheAffinity() : affinityEnabled()) || target == null || target.group() == null
+                || !target.group().equalsIgnoreCase(group)) {
             return;
         }
+        long ttlMs = prompt ? promptCacheTtlMs : affinityTtlMs;
         if (pins.size() > 10_000) {
             long now = clock.getAsLong();
             pins.values().removeIf(p -> (long) p[1] <= now);
         }
-        pins.put(pinKey(group, session), new Object[] {target.describe(), clock.getAsLong() + affinityTtlMs});
+        pins.put(pinKey(group, session), new Object[] {target.describe(), clock.getAsLong() + ttlMs});
         com.llmate.store.SharedStore st = sharedPins;
         if (st != null) {
             try {
-                st.set(sharedPinKey(group, session), target.describe(), Duration.ofMillis(affinityTtlMs));
+                st.set(sharedPinKey(group, session), target.describe(), Duration.ofMillis(ttlMs));
             } catch (RuntimeException e) {
                 log.debug("LLMate: pin not written to the shared store: {}", e.toString());
             }

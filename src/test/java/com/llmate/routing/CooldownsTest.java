@@ -92,6 +92,16 @@ class CooldownsTest {
     }
 
     @Test
+    void complexityCounterIsPerTier() {
+        var reg = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        var beans = new org.springframework.beans.factory.support.StaticListableBeanFactory(java.util.Map.of("r", reg));
+        RoutingMetrics m = new RoutingMetrics(beans.getBeanProvider(io.micrometer.core.instrument.MeterRegistry.class));
+        m.complexity("simple");
+        m.complexity("simple");
+        assertThat(reg.get("llmate.router.complexity").tag("tier", "simple").counter().count()).isEqualTo(2.0);
+    }
+
+    @Test
     void costCounterSumsPricedCallsPerModel() {
         var reg = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
         var beans = new org.springframework.beans.factory.support.StaticListableBeanFactory(java.util.Map.of("r", reg));
@@ -99,7 +109,9 @@ class CooldownsTest {
         m.cost("openai", "gpt", 0.5);
         m.cost("openai", "gpt", 0.25);
         m.cost("openai", "gpt", 0);
-        assertThat(reg.get("llmate.cost.total").tag("model", "gpt").counter().count()).isEqualTo(0.75);
+        m.cost("openai", "gpt", 2.0, "acme");
+        assertThat(reg.get("llmate.cost.total").tag("tenant", "acme").counter().count()).isEqualTo(2.0);
+        assertThat(reg.get("llmate.cost.total").tag("model", "gpt").tag("deployment", "openai/gpt").counters().stream().filter(c -> c.getId().getTag("tenant") == null).findFirst().get().count()).isEqualTo(0.75);
         m.cache(true, "fast");
         m.cache(false);
         assertThat(reg.get("llmate.cache.hits").tag("group", "fast").counter().count()).isEqualTo(1.0);

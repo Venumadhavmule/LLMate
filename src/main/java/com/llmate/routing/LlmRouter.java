@@ -73,6 +73,7 @@ public class LlmRouter {
         this.props = props;
         this.fallbackChains = new FallbackChains(props);
         this.deployments = deployments;
+        this.deployments.stats().onEnd(admission::signal);
     }
 
     public DeploymentRegistry deployments() {
@@ -90,6 +91,43 @@ public class LlmRouter {
         problems.forEach(p -> log.warn("LLMate routing config: {}", p));
         if (!problems.isEmpty() && props.getRouting().isStrictResolution()) {
             throw new IllegalStateException("Invalid fallback chains: " + problems);
+        }
+    }
+
+    private final AdmissionQueue admission = new AdmissionQueue();
+
+    public AdmissionQueue admission() {
+        return admission;
+    }
+
+    /**
+     * With {@code llmate.routing.queue.enabled}, waits (priority order) while every deployment of the requested model
+     * group is at a soft cap, instead of going to a saturated one. 400 on a bad {@code providerOptions.priority}, 429 when
+     * the wait runs out. Does nothing for a plain provider/model target.
+     */
+    public void admit(LlmChatRequest request) {
+        var q = props.getRouting().getQueue();
+        if (!q.isEnabled() || request.getProvider() != null || !deployments.isGroup(request.getModel())) {
+            return;
+        }
+        int priority;
+        try {
+            priority = AdmissionQueue.priorityOf(
+                    request.getProviderOptions() == null ? null : request.getProviderOptions().get("priority"), q.getDefaultPriority());
+        } catch (IllegalArgumentException e) {
+            throw new com.llmate.exception.LlmException(com.llmate.exception.LlmErrorCode.LLM_BAD_REQUEST, "providerOptions." + e.getMessage());
+        }
+        long wait = q.getMaxWait() == null ? 0 : q.getMaxWait().toMillis();
+        Object t = request.getProviderOptions() == null ? null : request.getProviderOptions().get("timeout");
+        if (t instanceof Number n && n.doubleValue() > 0) {
+            wait = Math.min(wait, (long) (n.doubleValue() * 1000));
+        }
+        Set<String> tags = effectiveTags(request);
+        String group = request.getModel();
+        try {
+            admission.await(group.toLowerCase(Locale.ROOT), priority, wait, () -> deployments.groupBlocked(group, coolingDown, tags));
+        } catch (AdmissionQueue.TimedOut e) {
+            throw new com.llmate.exception.LlmRateLimitException(e.getMessage());
         }
     }
 
@@ -117,8 +155,8 @@ public class LlmRouter {
         SelectionStrategy override = requestStrategy(request);
         Set<String> tags = effectiveTags(request);
         Map<String, Double> weights = requestWeights(request);
-        String session = sessionId(request);
-        if (session != null && deployments.affinityEnabled() && request.getProvider() == null
+        String session = affinityKey(request);
+        if (session != null && request.getProvider() == null
                 && deployments.isGroup(request.getModel())) {
             Optional<ProviderResolution> pinned = deployments.pinned(request.getModel(), session, coolingDown, tags);
             ProviderResolution r = pinned.isPresent() ? pinned.get()
@@ -159,13 +197,50 @@ public class LlmRouter {
                 || !request.getModel().equalsIgnoreCase(routing.getComplexityModel())) {
             return request;
         }
-        var tier = ComplexityRouter.classify(ComplexityRouter.lastUserText(request));
+        String prompt = ComplexityRouter.lastUserTexts(request, routing.getComplexityLastMessages());
+        var tier = ComplexityRouter.classify(prompt,
+                routing.getComplexityBoundaries(), routing.getComplexityKeywordRules(),
+                new ComplexityRouter.Scoring(routing.getComplexityKeywords(), routing.getComplexityWeights()));
+        var classifier = complexityClassifier;
+        if (classifier != null && "llm".equalsIgnoreCase(routing.getComplexityClassifier())) {
+            try {
+                String answer = classifier.apply(prompt);
+                var llmTier = ComplexityRouter.parseTier(answer);
+                if (llmTier != null) {
+                    tier = llmTier;
+                } else {
+                    log.debug("Router [complexity]: unusable classifier answer '{}', heuristic kept", answer);
+                }
+            } catch (RuntimeException e) {
+                log.debug("Router [complexity]: classifier failed ({}), heuristic kept", e.toString());
+            }
+        }
         String model = ComplexityRouter.modelFor(tier, routing.getComplexityTiers());
         if (model == null) {
             return request;
         }
         log.debug("Router [complexity]: '{}' -> {} -> {}", request.getModel(), tier, model);
-        return request.withProviderAndModel(null, model);
+        String tierName = tier.name().toLowerCase(java.util.Locale.ROOT);
+        var l = complexityListener;
+        if (l != null) {
+            l.accept(tierName);
+        }
+        var routed = request.withProviderAndModel(null, model);
+        routed.setComplexityTier(tierName);
+        return routed;
+    }
+
+    private volatile java.util.function.Consumer<String> complexityListener;
+    private volatile java.util.function.Function<String, String> complexityClassifier;
+
+    /** The LLM classifier ({@code classifier=llm}): prompt to the raw answer; may throw, then the heuristic stays. */
+    public void setComplexityClassifier(java.util.function.Function<String, String> f) {
+        this.complexityClassifier = f;
+    }
+
+    /** Called with the tier name ({@code simple}, {@code medium}...) each time the complexity router routes a call. */
+    public void setComplexityListener(java.util.function.Consumer<String> l) {
+        this.complexityListener = l;
     }
 
     /** {@code providerOptions.session_id}, or null. */
@@ -174,9 +249,44 @@ public class LlmRouter {
         return v == null || v.toString().isBlank() ? null : v.toString().trim();
     }
 
+    /**
+     * The key a request is pinned by: its {@code session_id} (session affinity on), else the hash of its prompt prefix
+     * (prompt-cache affinity on, prefix long enough), else null.
+     */
+    public String affinityKey(LlmChatRequest request) {
+        String s = sessionId(request);
+        if (s != null && deployments.affinityEnabled()) {
+            return s;
+        }
+        if (!deployments.promptCacheAffinity() || request.getMessages() == null || request.getMessages().size() < 2) {
+            return null;
+        }
+        var msgs = request.getMessages();
+        int chars = 0;
+        var md = newDigest();
+        for (int i = 0; i < msgs.size() - 1; i++) {
+            var m = msgs.get(i);
+            String c = m.getContent() == null ? "" : m.getContent();
+            chars += c.length();
+            md.update((m.getRole() + "\u0000" + c + "\u0000").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        if (chars < props.getRouting().getPromptCacheMinChars()) {
+            return null;
+        }
+        return DeploymentRegistry.PROMPT_KEY + java.util.HexFormat.of().formatHex(md.digest());
+    }
+
+    private static java.security.MessageDigest newDigest() {
+        try {
+            return java.security.MessageDigest.getInstance("SHA-256");
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     /** After a call: pins the session to the deployment that served it (re-pin on failover). */
     public void rePin(LlmChatRequest request, ProviderResolution served) {
-        String session = sessionId(request);
+        String session = affinityKey(request);
         if (session != null && served != null && served.group() != null && request.getProvider() == null) {
             deployments.pin(served.group(), session, served);
         }
@@ -287,6 +397,15 @@ public class LlmRouter {
                 : requestedProvider.trim().toLowerCase(Locale.ROOT);
         String model = requestedModel == null || requestedModel.isBlank() ? null : requestedModel;
         LlmateProperties.RoutingConfig routing = props.getRouting();
+
+        // ── Step -2: implicit deployment of a "provider/model" shorthand (opt-in) ──
+        if (provider == null && model != null && routing.isImplicitDeployments() && model.indexOf('/') > 0
+                && !deployments.isGroup(model)) {
+            String prefix = model.substring(0, model.indexOf('/')).toLowerCase(Locale.ROOT);
+            if (!"google".equals(prefix) && registry.find(prefix).isPresent()) {
+                deployments.materializeImplicit(model);
+            }
+        }
 
         // ── Step -1: a model group of llmate.model-list (checked first: a group name always wins) ──
         if (provider == null && model != null) {

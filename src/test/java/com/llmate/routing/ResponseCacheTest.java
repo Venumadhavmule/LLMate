@@ -96,4 +96,46 @@ class ResponseCacheTest {
         assertThat(c.get("b", null)).isEmpty();
         assertThat(c.size()).isEqualTo(2);
     }
+
+    @Test
+    void streamIsStoredWhenItCompletesAndReplayedAsChunks() {
+        int[] calls = {0};
+        FakeAdapter a = new FakeAdapter("openai").thenStream(() -> {
+            calls[0]++;
+            return reactor.core.publisher.Flux.just(
+                    com.llmate.model.LlmStreamChunk.token("s", "openai", "m", "Hel"),
+                    com.llmate.model.LlmStreamChunk.token("s", "openai", "m", "lo"),
+                    com.llmate.model.LlmStreamChunk.done("s", "openai", "m", null));
+        });
+        Rig r = new Rig().configure(p -> {
+            p.getRouting().setDefaultProvider("openai");
+            p.getRouting().setDefaultModel("m");
+            p.getCache().setEnabled(true);
+            p.getCache().setSupportedCallTypes(new java.util.LinkedHashSet<>(java.util.List.of("chat", "stream")));
+        }).build(a);
+        var first = r.gateway.chatStreamPlan(req("hi", Map.of())).flux().collectList().block();
+        assertThat(first).hasSize(3);
+        var plan = r.gateway.chatStreamPlan(req("hi", Map.of()));
+        var second = plan.flux().collectList().block();
+        assertThat(calls[0]).isEqualTo(1);
+        assertThat(plan.primary()).isEqualTo("cache");
+        assertThat(second.stream().map(c -> c.getDeltaContent()).collect(java.util.stream.Collectors.joining())).isEqualTo("Hello");
+        assertThat(second.get(second.size() - 1).isFinished()).isTrue();
+        // the blocking call shares the entry
+        assertThat(r.gateway.chat(req("hi", Map.of())).isCacheHit()).isTrue();
+    }
+
+    @Test
+    void streamIsNotCachedUnlessTheCallTypeIsListed() {
+        int[] calls = {0};
+        FakeAdapter a = new FakeAdapter("openai").thenStream(() -> {
+            calls[0]++;
+            return reactor.core.publisher.Flux.just(com.llmate.model.LlmStreamChunk.token("s", "openai", "m", "x"),
+                    com.llmate.model.LlmStreamChunk.done("s", "openai", "m", null));
+        });
+        Rig r = rig(a, "default-on");
+        r.gateway.chatStreamPlan(req("hi", Map.of())).flux().blockLast();
+        r.gateway.chatStreamPlan(req("hi", Map.of())).flux().blockLast();
+        assertThat(calls[0]).isEqualTo(2);
+    }
 }

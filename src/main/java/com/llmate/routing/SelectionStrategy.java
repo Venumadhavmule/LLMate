@@ -13,11 +13,22 @@ public enum SelectionStrategy {
     /** Fewest tokens used in the last minute, then fewest requests (LiteLLM {@code usage-based-routing}). */
     LOWEST_USAGE,
     /** Cheapest configured {@code cost-per-million-tokens}; deployments without a price come last (LiteLLM {@code cost-based-routing}). */
-    LOWEST_COST;
+    LOWEST_COST,
+    /** A {@link DeploymentSelector} bean, named in {@code custom:<beanName>}. */
+    CUSTOM;
+
+    /** The bean name of a {@code custom:<name>} strategy, or null. */
+    public static String customName(String s) {
+        return s != null && s.trim().toLowerCase(Locale.ROOT).startsWith("custom:") && s.trim().length() > 7
+                ? s.trim().substring(7).trim() : null;
+    }
 
     public static SelectionStrategy parse(String s) {
         if (s == null || s.isBlank()) {
             return SIMPLE_SHUFFLE;
+        }
+        if (customName(s) != null) {
+            return CUSTOM;
         }
         return switch (s.trim().toLowerCase(Locale.ROOT)) {
             case "simple-shuffle", "shuffle", "provider-budget-routing" -> SIMPLE_SHUFFLE;

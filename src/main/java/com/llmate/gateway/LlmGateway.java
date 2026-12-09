@@ -132,6 +132,9 @@ public class LlmGateway {
             if (sc.isUseHealth() && healthChecker != null) {
                 healthChecker.useSharedStore(store);
             }
+            if (sc.isUseQueue()) {
+                router.admission().useSharedStore(store);
+            }
             if (sc.isUsePins()) {
                 router.deployments().useSharedPins(store);
             }
@@ -197,6 +200,8 @@ public class LlmGateway {
         this.random = random;
         this.cooldowns = new Cooldowns(props);
         this.cooldowns.setCooldownListener(metrics::cooldown);
+        router.setComplexityListener(metrics::complexity);
+        router.setComplexityClassifier(this::classifyComplexity);
         this.responseCache = props.getCache().isEnabled()
                 ? new com.llmate.cache.InMemoryResponseCache<LlmChatResponse>(props.getCache().getMaxEntries(),
                         System::currentTimeMillis, LlmChatResponse::copy)
@@ -245,6 +250,34 @@ public class LlmGateway {
                 fallbackChains.maxFallbacks());
     }
 
+    private static final java.util.concurrent.ExecutorService CLASSIFIER_EXECUTOR =
+            java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+
+    /** Asks the configured classifier model for a complexity tier, bounded by the classifier timeout; null when not configured. */
+    private String classifyComplexity(String prompt) {
+        var routing = props.getRouting();
+        String model = routing.getComplexityClassifierModel();
+        if (model == null || model.isBlank()) {
+            return null;
+        }
+        var req = LlmChatRequest.builder().model(model.trim()).maxTokens(8).temperature(0.0)
+                .systemMessage("Classify the difficulty of the user's request. Answer with exactly one word: simple, medium, complex or reasoning.")
+                .userMessage(prompt == null || prompt.length() <= 4000 ? prompt : prompt.substring(0, 4000)).build();
+        var f = java.util.concurrent.CompletableFuture.supplyAsync(() -> chat(req).firstContent(),
+                CLASSIFIER_EXECUTOR);
+        try {
+            return f.get(routing.getComplexityClassifierTimeoutMs(), java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException e) {
+            f.cancel(true);
+            throw new IllegalStateException("classifier timeout", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        } catch (java.util.concurrent.ExecutionException e) {
+            throw new IllegalStateException(e.getCause());
+        }
+    }
+
     /** One DEBUG line summarising the routing decision of a blocking or streaming chat call. */
     private void logDecision(CallState st, ProviderResolution primary, ProviderResolution served, LlmException error,
                              com.llmate.model.LlmUsage usage) {
@@ -253,7 +286,8 @@ public class LlmGateway {
         }
         var d = new RoutingDecision("chat", st.group, st.keys, primary.describe(), List.copyOf(st.attempted),
                 served == null ? null : served.describe(), st.fallbackDepth, st.retries,
-                error == null ? null : error.failureKind(), debugCost(served, usage), st.candidates);
+                error == null ? null : error.failureKind(), debugCost(served, usage), st.candidates,
+                st.processed.getComplexityTier());
         log.debug(d.toLogLine());
         metrics.decision(d);
     }
@@ -518,78 +552,27 @@ public class LlmGateway {
 
     /** Seconds (nullable, non-positive = none) to a duration. */
     static Duration secondsToDuration(Double sec) {
-        return sec != null && sec > 0 ? Duration.ofMillis((long) (sec * 1000)) : null;
+        return RequestOverrides.secondsToDuration(sec);
     }
 
-    /** Per-request {@code providerOptions.timeout} in seconds (number or numeric string), or null. */
+    /** See {@link RequestOverrides#timeoutOverride}. */
     public static Duration timeoutOverride(LlmChatRequest r) {
-        if (r == null || r.getProviderOptions() == null) {
-            return null;
-        }
-        Object v = r.getProviderOptions().get("timeout");
-        double sec;
-        if (v instanceof Number n) {
-            sec = n.doubleValue();
-        } else if (v instanceof String str) {
-            try {
-                sec = Double.parseDouble(str.trim());
-            } catch (NumberFormatException e) {
-                return null;
-            }
-        } else {
-            return null;
-        }
-        return sec > 0 ? Duration.ofMillis((long) (sec * 1000)) : null;
+        return RequestOverrides.timeoutOverride(r);
     }
 
-    /**
-     * Per-request {@code providerOptions.stream_timeout} (LiteLLM {@code stream_timeout}), seconds: maximum wait for
-     * the first chunk of a stream. Falls back to {@code timeout} when absent.
-     */
+    /** See {@link RequestOverrides#streamTimeoutOverride}. */
     public static Duration streamTimeoutOverride(LlmChatRequest r) {
-        if (r != null && r.getProviderOptions() != null && r.getProviderOptions().get("stream_timeout") != null) {
-            Object v = r.getProviderOptions().get("stream_timeout");
-            try {
-                double sec = v instanceof Number n ? n.doubleValue() : Double.parseDouble(v.toString().trim());
-                return sec > 0 ? Duration.ofMillis((long) (sec * 1000)) : null;
-            } catch (NumberFormatException e) {
-                return null;
-            }
-        }
-        return timeoutOverride(r);
+        return RequestOverrides.streamTimeoutOverride(r);
     }
 
-    /** Per-request {@code providerOptions.stream_idle_timeout}, seconds: maximum gap between two stream chunks. */
+    /** See {@link RequestOverrides#streamIdleTimeoutOverride}. */
     public static Duration streamIdleTimeoutOverride(LlmChatRequest r) {
-        if (r == null || r.getProviderOptions() == null || r.getProviderOptions().get("stream_idle_timeout") == null) {
-            return null;
-        }
-        Object v = r.getProviderOptions().get("stream_idle_timeout");
-        try {
-            double sec = v instanceof Number n ? n.doubleValue() : Double.parseDouble(v.toString().trim());
-            return sec > 0 ? Duration.ofMillis((long) (sec * 1000)) : null;
-        } catch (NumberFormatException e) {
-            return null;
-        }
+        return RequestOverrides.streamIdleTimeoutOverride(r);
     }
 
-    /** Per-request retry override ({@code providerOptions.num_retries}, LiteLLM {@code num_retries}). */
+    /** See {@link RequestOverrides#retriesOverride}. */
     static Integer retriesOverride(LlmChatRequest r) {
-        if (r == null || r.getProviderOptions() == null) {
-            return null;
-        }
-        Object v = r.getProviderOptions().get("num_retries");
-        if (v instanceof Number n) {
-            return Math.max(0, n.intValue());
-        }
-        if (v instanceof String str) {
-            try {
-                return Math.max(0, Integer.parseInt(str.trim()));
-            } catch (NumberFormatException ignore) {
-                return null;
-            }
-        }
-        return null;
+        return RequestOverrides.retriesOverride(r);
     }
 
     private RetryPolicy.Context retryContext(CallState st) {
@@ -643,7 +626,8 @@ public class LlmGateway {
             }
         }
 
-        // 2. Route to a concrete provider + model
+        // 2. Route to a concrete provider + model (waits in the group's queue first when it is enabled)
+        router.admit(processed);
         ProviderResolution primary = capablePrimary(processed, router.resolve(processed));
         List<String> keys = router.lookupKeys(processed, primary);
         CallState st = new CallState(processed, keys,
@@ -716,7 +700,7 @@ public class LlmGateway {
         result.setFallbackDepth(st.fallbackDepth);
         result.setRetries(st.retries);
         result.setAttempted(List.copyOf(st.attempted));
-        result.setCost(costOf(served, result));
+        result.setCost(costOf(served, result, processed.getTenantId()));
         result.setModelGroup(st.group);
         result.setDurationMs(duration);
         if (withDetails && pickCandidates != null && !pickCandidates.isEmpty()) {
@@ -837,12 +821,12 @@ public class LlmGateway {
     }
 
     /** Cost of a response from the price of the deployment / model that served it; null when unpriced. */
-    private Double costOf(ProviderResolution served, LlmChatResponse r) {
+    private Double costOf(ProviderResolution served, LlmChatResponse r, String tenant) {
         var c = CostCalculator.of(router.deployments().price(served).orElse(null), r.getUsage());
         if (c == null) {
             return null;
         }
-        metrics.cost(served.resolvedProvider(), served.resolvedModel(), c.total());
+        metrics.cost(served.resolvedProvider(), served.resolvedModel(), c.total(), tenant);
         recordSpend(served, c.total());
         return c.total();
     }
@@ -1062,6 +1046,22 @@ public class LlmGateway {
     /** As {@link #chatStreamWithFallback}, also telling the primary target the stream starts on. */
     public StreamPlan chatStreamPlan(LlmChatRequest request) {
         LlmChatRequest processed = router.preRoute(applyPreProcessors(request));
+        // response cache (opt-in: call type "stream"): a hit is replayed as chunks, a completed text stream is stored
+        com.llmate.cache.CacheControls cc = com.llmate.cache.CacheControls.of(processed);
+        String cacheKey = null;
+        if (responseCache != null && props.getCache().supports("stream") && cacheEnabledFor(cc)) {
+            cacheKey = com.llmate.cache.CacheKeys.chatKey(processed,
+                    cc.namespace() != null ? cc.namespace() : props.getCache().getNamespace());
+            if (!cc.noCache()) {
+                Optional<LlmChatResponse> hit = responseCache.get(cacheKey, cc.sMaxAge());
+                if (hit.isPresent()) {
+                    metrics.cache(true, processed.getModel());
+                    return new StreamPlan("cache", Flux.fromIterable(replayChunks(hit.get())));
+                }
+                metrics.cache(false, processed.getModel());
+            }
+        }
+        router.admit(processed);
         ProviderResolution primary = capablePrimary(processed, router.resolve(processed));
         CallState st = new CallState(processed, router.lookupKeys(processed, primary),
                 processed.getModel() != null ? processed.getModel() : primary.describe());
@@ -1072,6 +1072,9 @@ public class LlmGateway {
         long started = System.currentTimeMillis();
         LlmException cooled = cooledPrimary(st, primary);
         Flux<LlmStreamChunk> flux = cooled != null ? run.skipCooled(primary, cooled) : run.attempt(primary, 0);
+        if (cacheKey != null && !cc.noStore()) {
+            flux = recordForCache(flux, run, cacheKey, cc);
+        }
         if (includeRouting(processed)) {
             // on failure the summary still goes out, then the error (the stream ends as it did without the summary)
             flux = flux.onErrorResume(e -> Flux.concat(Flux.just(routingChunk(st, run, started)), Flux.error(e)))
@@ -1081,6 +1084,44 @@ public class LlmGateway {
                 .doOnComplete(() -> logStreamDecision(st, primary, run.lastTarget, null, run.usage))
                 .doOnError(e -> logStreamDecision(st, primary, null,
                         e instanceof LlmException le ? le : null, null)));
+    }
+
+    /** Passes the chunks through and, when the stream completes as plain text, stores it as a chat response. */
+    private Flux<LlmStreamChunk> recordForCache(Flux<LlmStreamChunk> flux, StreamRun run, String key,
+                                                com.llmate.cache.CacheControls cc) {
+        return Flux.defer(() -> {
+            StringBuilder text = new StringBuilder();
+            boolean[] tools = {false};
+            String[] meta = new String[3];
+            return flux.doOnNext(c -> {
+                if (c.getToolCalls() != null && !c.getToolCalls().isEmpty()) {
+                    tools[0] = true;
+                }
+                if (c.getDeltaContent() != null) {
+                    text.append(c.getDeltaContent());
+                }
+                if (c.getId() != null) {
+                    meta[0] = c.getId();
+                }
+            }).doOnComplete(() -> {
+                ProviderResolution served = run.lastTarget;
+                if (tools[0] || text.length() == 0 || served == null) {
+                    return;
+                }
+                LlmChatResponse r = new LlmChatResponse(meta[0], served.resolvedProvider(), served.resolvedModel(),
+                        List.of(new com.llmate.model.LlmChoice(0, LlmMessage.assistant(text.toString()), "stop")),
+                        run.usage, java.time.Instant.now());
+                responseCache.put(key, r, cc.ttl() != null ? cc.ttl() : props.getCache().getTtl());
+            });
+        });
+    }
+
+    /** A cached response as stream chunks: the text in one chunk, then the final one with the usage. */
+    private static List<LlmStreamChunk> replayChunks(LlmChatResponse r) {
+        Map<String, Object> hit = Map.of("cacheHit", true);
+        return List.of(
+                new LlmStreamChunk(r.getId(), r.getProvider(), r.getModel(), r.firstContent(), false, null, hit),
+                new LlmStreamChunk(r.getId(), r.getProvider(), r.getModel(), "", true, r.getUsage(), hit));
     }
 
     /** DEBUG decision line for a streaming call (same format as the blocking one). */
@@ -1123,7 +1164,7 @@ public class LlmGateway {
             var c = served == null ? null : CostCalculator.of(router.deployments().price(served).orElse(null), run.usage);
             routing.put("cost", c == null ? null : c.total());
             if (c != null) {
-                metrics.cost(served.resolvedProvider(), served.resolvedModel(), c.total());
+                metrics.cost(served.resolvedProvider(), served.resolvedModel(), c.total(), st.processed.getTenantId());
                 recordSpend(served, c.total());
             }
         }

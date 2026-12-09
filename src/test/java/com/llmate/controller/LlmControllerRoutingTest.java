@@ -29,6 +29,23 @@ class LlmControllerRoutingTest {
     }
 
     @Test
+    void healthShowsSharedStoreState() throws Exception {
+        var f = RouterTestSupportAccess.scripted("a", "hello");
+        LlmController c = new LlmController(f.gateway(), f.registry(), f.props(), java.util.Optional.empty(), f.router());
+        MockMvc m = MockMvcBuilders.standaloneSetup(c).build();
+        m.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/v1/health"))
+                .andExpect(jsonPath("$.store.type").value("memory"))
+                .andExpect(jsonPath("$.store.alive").doesNotExist());
+
+        f.props().getStore().setType("redis");
+        c.setSharedStore(new com.llmate.store.GuardedStore(new com.llmate.store.InMemorySharedStore(), "t"));
+        m.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/v1/health"))
+                .andExpect(jsonPath("$.store.type").value("redis"))
+                .andExpect(jsonPath("$.store.breaker").value("closed"))
+                .andExpect(jsonPath("$.store.alive").value(true));
+    }
+
+    @Test
     void chatReturnsRoutingHeaders() throws Exception {
         var f = RouterTestSupportAccess.scripted("a", "hello");
         mvc(f).perform(post("/api/v1/chat").contentType(MediaType.APPLICATION_JSON).content(CHAT))

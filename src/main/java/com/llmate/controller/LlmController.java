@@ -224,6 +224,15 @@ public class LlmController {
         return ResponseEntity.ok(router.explain(req));
     }
 
+    /** Every model name reachable from {@code model} through the fallback chains, with the chain family of each hop. */
+    @GetMapping("/route/reach")
+    public Map<String, Object> routeReach(@RequestParam String model) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("model", model);
+        out.put("reachable", gateway.router().fallbackChains().reach(model));
+        return out;
+    }
+
     // ══════════════════════════════════════════════════════════
     // POST /api/v1/chat/stream — SSE plain-text streaming
     // ══════════════════════════════════════════════════════════
@@ -449,6 +458,16 @@ public class LlmController {
             }
         }
         result.put("groupStrategies", overrides);
+        Map<String, Object> pricing = new LinkedHashMap<>();
+        for (String g : stats.groups()) {
+            var ds = stats.deployments(g);
+            var range = com.llmate.routing.CostCalculator.groupPricing(
+                    ds.stream().map(d -> stats.byId(d.id()).flatMap(stats::price).orElse(null)).toList(), ds.size());
+            if (range != null) {
+                pricing.put(g, range);
+            }
+        }
+        result.put("groupPricing", pricing);
         result.put("groups", groups);
         result.put("implicitDeployments", stats.implicitDeployments().stream().map(d -> Map.of(
                 "id", d.id(), "group", d.group(), "model", d.model(),
@@ -510,6 +529,28 @@ public class LlmController {
         return ResponseEntity.ok(body);
     }
 
+    private volatile com.llmate.store.SharedStore sharedStore;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setSharedStore(com.llmate.store.SharedStore store) {
+        this.sharedStore = store;
+    }
+
+    /** Shared store state for the health summary: backend type, breaker state and a liveness ping. */
+    Map<String, Object> storeHealth() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        String type = props.getStore().getType() == null ? "memory" : props.getStore().getType();
+        m.put("type", type);
+        com.llmate.store.SharedStore st = sharedStore;
+        if (st != null && !"memory".equalsIgnoreCase(type)) {
+            if (st instanceof com.llmate.store.GuardedStore g) {
+                m.put("breaker", g.state());
+            }
+            m.put("alive", st.ping());
+        }
+        return m;
+    }
+
     @GetMapping("/health")
     public ResponseEntity<Map<String, Object>> health() {
         long available = registry.all().stream().filter(gateway.cooldowns()::isAvailable).count();
@@ -520,6 +561,11 @@ public class LlmController {
         body.put("application", "LLMate");
         body.put("availableProviders", available);
         body.put("totalProviders", total);
+        body.put("store", storeHealth());
+        if (props.getRouting().getQueue().isEnabled()) {
+            var aq = router.admission();
+            body.put("queue", Map.of("queued", aq.totalQueued(), "timedOut", aq.totalTimedOut(), "waitedMs", aq.totalWaitedMs()));
+        }
         body.put("providers", registry.all().stream()
                 .map(a -> Map.of(
                         "id", a.providerId(),

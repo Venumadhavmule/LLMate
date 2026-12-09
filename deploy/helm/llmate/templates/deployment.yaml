@@ -27,6 +27,12 @@ spec:
               value: file:/config/
             - name: MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED
               value: "true"
+            {{- if or .Values.redis.enabled .Values.redis.externalUrl }}
+            - name: LLMATE_STORE_TYPE
+              value: redis
+            - name: LLMATE_STORE_REDIS_URL
+              value: {{ default (printf "redis://%s-redis:6379" .Release.Name) .Values.redis.externalUrl | quote }}
+            {{- end }}
           {{- if or .Values.secretEnv .Values.existingSecret }}
           envFrom:
             - secretRef:

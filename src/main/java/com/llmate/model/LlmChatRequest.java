@@ -33,6 +33,8 @@ public class LlmChatRequest {
     /** OpenAI-format tool definitions ({@code {type:function, function:{name, description, parameters}}}) and tool_choice. */
     private List<Map<String, Object>> tools;
     private Object toolChoice;
+    /** Set by the complexity router ({@code simple}, {@code medium}...); null when it did not route the call. */
+    private String complexityTier;
 
     public LlmChatRequest(String provider, String model, List<LlmMessage> messages, Double temperature,
                           Integer maxTokens, Map<String, Object> providerOptions, String tenantId) {
@@ -63,6 +65,7 @@ public class LlmChatRequest {
         copy.setReasoningEffort(this.reasoningEffort);
         copy.setTools(this.tools);
         copy.setToolChoice(this.toolChoice);
+        copy.setComplexityTier(this.complexityTier);
         return copy;
     }
 
@@ -191,7 +194,7 @@ public class LlmChatRequest {
             }
             return new LlmChatRequest(provider, model, new ArrayList<>(messages),
                     temperature, maxTokens, Map.copyOf(providerOptions), tenantId, topP,
-                    stop == null ? null : List.copyOf(stop), seed, user, responseFormat, responseSchema, reasoningEffort, tools, toolChoice);
+                    stop == null ? null : List.copyOf(stop), seed, user, responseFormat, responseSchema, reasoningEffort, tools, toolChoice, null);
         }
     }
 }

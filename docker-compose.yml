@@ -34,6 +34,22 @@ services:
     environment:
       - OLLAMA_KEEP_ALIVE=24h   # Keep models in memory for 24h
 
+  # Optional shared store for several LLMate instances (cooldowns, usage windows, response cache, pins):
+  #   docker compose --profile store up -d redis
+  #   LLMATE_STORE_TYPE=redis LLMATE_STORE_REDIS_URL=redis://localhost:6379 mvn spring-boot:run
+  redis:
+    image: redis:7-alpine
+    container_name: llmate-redis
+    profiles: ["store"]
+    ports:
+      - "6379:6379"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
   # Optional: pull default models automatically on first start
   ollama-init:
     image: ollama/ollama:latest

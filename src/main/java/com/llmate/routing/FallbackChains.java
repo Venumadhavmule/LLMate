@@ -73,6 +73,43 @@ public final class FallbackChains {
         return all;
     }
 
+    /**
+     * Every target reachable from {@code name} through fallback chains (LiteLLM {@code reach.rs}), breadth first, each
+     * once: {@code {name, depth, from, via}} with {@code via} the chain family ({@code fallback-chains},
+     * {@code context-window-fallbacks} or {@code content-policy-fallbacks}). {@code name} itself is not listed.
+     */
+    public List<Map<String, Object>> reach(String name) {
+        List<Map<String, Object>> out = new java.util.ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        seen.add(norm(name));
+        java.util.ArrayDeque<Object[]> queue = new java.util.ArrayDeque<>();
+        queue.add(new Object[] {name, 0});
+        while (!queue.isEmpty()) {
+            Object[] cur = queue.poll();
+            String from = (String) cur[0];
+            int depth = (int) cur[1];
+            Map<String, Map<String, List<String>>> families = new LinkedHashMap<>();
+            families.put("fallback-chains", regular);
+            families.put("context-window-fallbacks", contextWindow);
+            families.put("content-policy-fallbacks", contentPolicy);
+            for (var f : families.entrySet()) {
+                List<String> chain = lookup(f.getValue(), List.of(from));
+                for (String target : chain.size() > maxFallbacks ? chain.subList(0, maxFallbacks) : chain) {
+                    if (seen.add(norm(target))) {
+                        Map<String, Object> hop = new LinkedHashMap<>();
+                        hop.put("name", target);
+                        hop.put("depth", depth + 1);
+                        hop.put("from", from);
+                        hop.put("via", f.getKey());
+                        out.add(hop);
+                        queue.add(new Object[] {target, depth + 1});
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
     public int maxFallbacks() {
         return maxFallbacks;
     }

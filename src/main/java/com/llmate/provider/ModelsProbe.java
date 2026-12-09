@@ -18,14 +18,30 @@ public final class ModelsProbe {
     }
 
     public static boolean isUp(String baseUrl, String apiKey, Duration timeout) {
+        return isUp(baseUrl, "models", apiKey, false, timeout);
+    }
+
+    /** Anthropic: {@code GET {baseUrl}/v1/models} with {@code x-api-key} and {@code anthropic-version}. */
+    public static boolean isUpAnthropic(String baseUrl, String apiKey, Duration timeout) {
+        return isUp(baseUrl, "v1/models", apiKey, true, timeout);
+    }
+
+    private static boolean isUp(String baseUrl, String path, String apiKey, boolean anthropic, Duration timeout) {
         if (baseUrl == null || baseUrl.isBlank()) {
             return true; // nothing to probe
         }
         try {
             String base = baseUrl.endsWith("/") ? baseUrl : baseUrl + "/";
-            var b = HttpRequest.newBuilder(URI.create(base + "models")).timeout(timeout).GET();
+            var b = HttpRequest.newBuilder(URI.create(base + path)).timeout(timeout).GET();
+            if (anthropic) {
+                b.header("anthropic-version", "2023-06-01");
+            }
             if (apiKey != null && !apiKey.isBlank()) {
-                b.header("Authorization", "Bearer " + apiKey);
+                if (anthropic) {
+                    b.header("x-api-key", apiKey);
+                } else {
+                    b.header("Authorization", "Bearer " + apiKey);
+                }
             }
             int status = CLIENT.send(b.build(), HttpResponse.BodyHandlers.discarding()).statusCode();
             return status < 500 && status != 401 && status != 403 && status != 429;

@@ -22,3 +22,11 @@ autoscaling:
 resources: {}
 serviceMonitor:
   enabled: false
+# Optional shared store so replicas share cooldowns, usage windows, response cache and session pins.
+# redis.enabled=true deploys a single Redis (no persistence) and points llmate.store at it;
+# or set redis.externalUrl to use an existing one.
+redis:
+  enabled: false
+  externalUrl: ""
+  image: redis:7-alpine
+  resources: {}

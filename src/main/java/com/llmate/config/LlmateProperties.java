@@ -234,6 +234,19 @@ public class LlmateProperties {
      * Store shared by several instances ({@code llmate.store.*}); {@code memory} (default) keeps everything in the process.
      * {@code redis} needs the optional Jedis jar; {@code custom} means an application-provided {@code SharedStore} bean.
      */
+    public static class JdbcStoreConfig {
+        /** JDBC URL for {@code type=jdbc}; empty = use the application's own {@code DataSource} bean (spring.datasource.*). */
+        private String url;
+        private String user;
+        private String password;
+        public String getUrl() { return url; }
+        public void setUrl(String v) { this.url = v; }
+        public String getUser() { return user; }
+        public void setUser(String v) { this.user = v; }
+        public String getPassword() { return password; }
+        public void setPassword(String v) { this.password = v; }
+    }
+
     public static class RedisStoreConfig {
         /** {@code redis://[:password@]host:port[/db]} or {@code rediss://} for TLS. */
         private String url = "redis://localhost:6379";
@@ -261,6 +274,10 @@ public class LlmateProperties {
         private boolean useCooldowns = true;
         private boolean useUsage = true;
         private boolean usePins = true;
+        /** Share the admission queue's priority order across instances (needs a store with SCAN). */
+        private boolean useQueue = true;
+        public boolean isUseQueue() { return useQueue; }
+        public void setUseQueue(boolean v) { this.useQueue = v; }
         private boolean useHealth = true;
         private boolean useSpend = true;
         public boolean isUseSpend() { return useSpend; }
@@ -280,6 +297,8 @@ public class LlmateProperties {
         public void setUseUsage(boolean v) { this.useUsage = v; }
 
         public RedisStoreConfig getRedis() { return redis; }
+        private final JdbcStoreConfig jdbc = new JdbcStoreConfig();
+        public JdbcStoreConfig getJdbc() { return jdbc; }
 
         public String getType() { return type; }
         public void setType(String v) { this.type = v; }
@@ -497,6 +516,8 @@ public class LlmateProperties {
         private CooldownConfig cooldown = new CooldownConfig();
         private final AlertingConfig alerting = new AlertingConfig();
         public AlertingConfig getAlerting() { return alerting; }
+        private final QueueConfig queue = new QueueConfig();
+        public QueueConfig getQueue() { return queue; }
         private HealthCheckConfig healthCheck = new HealthCheckConfig();
         public HealthCheckConfig getHealthCheck() { return healthCheck; }
         public void setHealthCheck(HealthCheckConfig v) { this.healthCheck = v == null ? new HealthCheckConfig() : v; }
@@ -522,6 +543,8 @@ public class LlmateProperties {
          * instead of silently being rerouted to a fallback or the default.
          */
         private boolean strictResolution = false;
+        /** A {@code provider/model} shorthand runs as a one-deployment group (stats, cooldown, queue, group logic). */
+        private boolean implicitDeployments = false;
 
         /**
          * Hard deployment limits: a deployment at its max-parallel-requests / rpm / tpm is refused with a
@@ -585,6 +608,21 @@ public class LlmateProperties {
          * re-pinned on the deployment that served.
          */
         private boolean affinityEnabled = false;
+        /**
+         * Prompt-caching-aware routing (LiteLLM prompt_caching_deployment_check): a chat request without
+         * {@code session_id} whose messages before the last one total at least {@code prompt-cache-min-chars}
+         * characters is pinned, by a hash of that prefix, to the deployment that served it, for {@code prompt-cache-ttl}
+         * (5 min is the Anthropic cache life), so the next request with the same prefix hits the provider's prompt cache.
+         */
+        private boolean promptCacheAffinity = false;
+        private int promptCacheMinChars = 4096;
+        private java.time.Duration promptCacheTtl = java.time.Duration.ofMinutes(5);
+        public boolean isPromptCacheAffinity() { return promptCacheAffinity; }
+        public void setPromptCacheAffinity(boolean v) { this.promptCacheAffinity = v; }
+        public int getPromptCacheMinChars() { return promptCacheMinChars; }
+        public void setPromptCacheMinChars(int v) { this.promptCacheMinChars = v; }
+        public java.time.Duration getPromptCacheTtl() { return promptCacheTtl; }
+        public void setPromptCacheTtl(java.time.Duration v) { this.promptCacheTtl = v; }
         private java.time.Duration affinityTtl = java.time.Duration.ofHours(1);
         public boolean isAffinityEnabled() { return affinityEnabled; }
         public void setAffinityEnabled(boolean v) { this.affinityEnabled = v; }
@@ -603,6 +641,36 @@ public class LlmateProperties {
         public void setComplexityEnabled(boolean v) { this.complexityEnabled = v; }
         public String getComplexityModel() { return complexityModel; }
         public void setComplexityModel(String v) { this.complexityModel = v; }
+        /** Score at or below which a prompt is {@code simple-medium} / {@code medium-complex} / {@code complex-reasoning} (defaults 0 / 2 / 4). */
+        private Map<String, Integer> complexityBoundaries = new HashMap<>();
+        /** Tier name to keywords: a prompt containing one is at least that tier (LiteLLM {@code KeywordTierRule}). */
+        private Map<String, java.util.List<String>> complexityKeywordRules = new HashMap<>();
+        /** How many of the last user messages are scored together (default 1). */
+        private int complexityLastMessages = 1;
+        public Map<String, Integer> getComplexityBoundaries() { return complexityBoundaries; }
+        public void setComplexityBoundaries(Map<String, Integer> v) { this.complexityBoundaries = v == null ? new HashMap<>() : v; }
+        public Map<String, java.util.List<String>> getComplexityKeywordRules() { return complexityKeywordRules; }
+        public void setComplexityKeywordRules(Map<String, java.util.List<String>> v) { this.complexityKeywordRules = v == null ? new HashMap<>() : v; }
+        /** Scoring keyword lists by dimension ({@code code}, {@code reasoning}, {@code simple}); empty = built-in lists. */
+        private Map<String, java.util.List<String>> complexityKeywords = new HashMap<>();
+        /** Integer scoring weights by dimension ({@code code}, {@code reasoning}, {@code multistep}, {@code simple}). */
+        private Map<String, Integer> complexityWeights = new HashMap<>();
+        /** {@code heuristic} (default) or {@code llm}: ask {@code complexity-classifier-model} for the tier, heuristic on failure. */
+        private String complexityClassifier = "heuristic";
+        private String complexityClassifierModel;
+        private long complexityClassifierTimeoutMs = 3000;
+        public String getComplexityClassifier() { return complexityClassifier; }
+        public void setComplexityClassifier(String v) { this.complexityClassifier = v == null ? "heuristic" : v; }
+        public String getComplexityClassifierModel() { return complexityClassifierModel; }
+        public void setComplexityClassifierModel(String v) { this.complexityClassifierModel = v; }
+        public long getComplexityClassifierTimeoutMs() { return complexityClassifierTimeoutMs; }
+        public void setComplexityClassifierTimeoutMs(long v) { this.complexityClassifierTimeoutMs = Math.max(1, v); }
+        public Map<String, java.util.List<String>> getComplexityKeywords() { return complexityKeywords; }
+        public void setComplexityKeywords(Map<String, java.util.List<String>> v) { this.complexityKeywords = v == null ? new HashMap<>() : v; }
+        public Map<String, Integer> getComplexityWeights() { return complexityWeights; }
+        public void setComplexityWeights(Map<String, Integer> v) { this.complexityWeights = v == null ? new HashMap<>() : v; }
+        public int getComplexityLastMessages() { return complexityLastMessages; }
+        public void setComplexityLastMessages(int v) { this.complexityLastMessages = Math.max(1, v); }
         public Map<String, String> getComplexityTiers() { return complexityTiers; }
         public void setComplexityTiers(Map<String, String> v) { this.complexityTiers = v == null ? new HashMap<>() : v; }
 
@@ -664,6 +732,8 @@ public class LlmateProperties {
         public void setAutoDetectProvider(boolean v) { this.autoDetectProvider = v; }
         public String getStrategy() { return strategy; }
         public void setStrategy(String v) { this.strategy = v; }
+        public boolean isImplicitDeployments() { return implicitDeployments; }
+        public void setImplicitDeployments(boolean v) { this.implicitDeployments = v; }
         public boolean isStrictResolution() { return strictResolution; }
         public void setStrictResolution(boolean v) { this.strictResolution = v; }
 
@@ -741,6 +811,21 @@ public class LlmateProperties {
         public void setFallbacks(List<String> v) {
             this.fallbacks = v;
         }
+    }
+
+    /** Priority wait line for model groups whose deployments are all at a soft cap (LiteLLM scheduler). Off by default. */
+    public static class QueueConfig {
+        private boolean enabled = false;
+        /** Longest wait of a queued request; the request's own {@code providerOptions.timeout} can shorten it. */
+        private java.time.Duration maxWait = java.time.Duration.ofSeconds(30);
+        /** Priority of a request that gives none (0 = first, 255 = last). */
+        private int defaultPriority = 0;
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean v) { this.enabled = v; }
+        public java.time.Duration getMaxWait() { return maxWait; }
+        public void setMaxWait(java.time.Duration v) { this.maxWait = v; }
+        public int getDefaultPriority() { return defaultPriority; }
+        public void setDefaultPriority(int v) { this.defaultPriority = v; }
     }
 
     /** Background health checks (LiteLLM health-check routing). Off by default. */
