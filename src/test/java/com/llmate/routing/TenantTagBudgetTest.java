@@ -52,6 +52,7 @@ class TenantTagBudgetTest {
     private static LlmChatRequest as(String tenant, String... tags) {
         LlmChatRequest r = request(null, "g");
         r.setTenantId(tenant);
+        r.setMaxTokens(1); // projected cost: 7 prompt tokens + 1 output token = 10 at the test price (see 8.4)
         if (tags.length > 0) {
             r.setProviderOptions(Map.of("tags", List.of(tags)));
         }
@@ -60,7 +61,7 @@ class TenantTagBudgetTest {
 
     @Test
     void aTenantOverItsBudgetIsRefusedWhileOthersAreServed() {
-        setup(p -> p.getRouting().getTenantBudgets().put("acme", budget(3.0)));
+        setup(p -> p.getRouting().getTenantBudgets().put("acme", budget(10.0)));
         gateway.chat(as("acme"));
         assertThat(router.deployments().budgets().spent("tenant:acme")).isEqualTo(4.0);
         assertThatThrownBy(() -> gateway.chat(as("acme"))).isInstanceOf(LlmBudgetExceededException.class)
@@ -71,7 +72,7 @@ class TenantTagBudgetTest {
 
     @Test
     void aTagOverItsBudgetRefusesTheRequestsCarryingIt() {
-        setup(p -> p.getRouting().getTagBudgets().put("team-a", budget(3.0)));
+        setup(p -> p.getRouting().getTagBudgets().put("team-a", budget(10.0)));
         gateway.chat(as(null, "team-a"));
         assertThat(router.deployments().budgets().spent("tag:team-a")).isEqualTo(4.0);
         assertThatThrownBy(() -> gateway.chat(as(null, "team-a"))).isInstanceOf(LlmBudgetExceededException.class)
@@ -90,7 +91,7 @@ class TenantTagBudgetTest {
 
     @Test
     void aStreamUnderATenantBudgetIsRefusedOnceSpent() {
-        setup(p -> p.getRouting().getTenantBudgets().put("acme", budget(3.0)));
+        setup(p -> p.getRouting().getTenantBudgets().put("acme", budget(10.0)));
         streamOnce(as("acme"));
         assertThat(router.deployments().budgets().spent("tenant:acme")).isEqualTo(4.0);
         assertThatThrownBy(() -> gateway.chatStream(as("acme")).collectList().block(java.time.Duration.ofSeconds(5)))
@@ -100,7 +101,7 @@ class TenantTagBudgetTest {
 
     @Test
     void aStreamUnderATagBudgetIsRefusedOnlyForThatTag() {
-        setup(p -> p.getRouting().getTagBudgets().put("team-a", budget(3.0)));
+        setup(p -> p.getRouting().getTagBudgets().put("team-a", budget(10.0)));
         streamOnce(as(null, "team-a"));
         assertThat(router.deployments().budgets().spent("tag:team-a")).isEqualTo(4.0);
         assertThatThrownBy(() -> gateway.chatStream(as(null, "team-a")).collectList().block(java.time.Duration.ofSeconds(5)))
@@ -114,5 +115,25 @@ class TenantTagBudgetTest {
     void aBudgetNeedsAPositiveLimit() {
         assertThatThrownBy(() -> setup(p -> p.getRouting().getTenantBudgets().put("acme", budget(0))))
                 .hasMessageContaining("tenant-budgets.acme");
+    }
+
+    /** Parity 8.4: the projected cost (prompt estimate + max_tokens at the price) is checked against what is left. */
+    @Test
+    void aRequestWhoseProjectedCostIsMoreThanTheBudgetLeftIsRefusedBeforeTheCall() {
+        setup(p -> p.getRouting().getTenantBudgets().put("acme", budget(1000.0)));
+        LlmChatRequest big = as("acme");
+        big.setMaxTokens(1_000_000); // 3.0 per output token at the test price: far above 1 000
+        assertThatThrownBy(() -> gateway.chat(big)).isInstanceOf(LlmBudgetExceededException.class)
+                .hasMessageContaining("tenant:acme").hasMessageContaining("projected cost");
+        assertThat(router.deployments().budgets().spent("tenant:acme")).isZero();
+    }
+
+    @Test
+    void aRequestWithinTheProjectedBudgetIsServed() {
+        setup(p -> p.getRouting().getTenantBudgets().put("acme", budget(1000.0)));
+        LlmChatRequest small = as("acme");
+        small.setMaxTokens(1);
+        gateway.chat(small);
+        assertThat(router.deployments().budgets().spent("tenant:acme")).isEqualTo(4.0);
     }
 }

@@ -3,12 +3,14 @@ package com.llmate.gateway;
 import com.llmate.config.LlmateProperties;
 import com.llmate.model.LlmChatRequest;
 import com.llmate.model.LlmChatResponse;
+import com.llmate.model.LlmUsage;
 import com.llmate.model.LlmTranscriptionResponse;
 import com.llmate.routing.CostCalculator;
 import com.llmate.routing.Deployment;
 import com.llmate.routing.LlmRouter;
 import com.llmate.routing.ProviderResolution;
 import com.llmate.routing.RoutingMetrics;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -126,15 +128,50 @@ final class CostService {
     }
 
     /** A request whose tenant or tag budget is used up is refused (429) before it is routed. */
-    void checkRequestBudget(LlmChatRequest request) {
+    /**
+     * A request whose tenant or tag budget is used up is refused (429) before it is routed. A request whose projected
+     * cost (estimated prompt tokens and {@code max_tokens} at the primary target's price, LiteLLM's projection) is more
+     * than what is left of a budget is refused too; unpriced targets are not projected.
+     */
+    void checkRequestBudget(LlmChatRequest request, java.util.function.Supplier<ProviderResolution> primary) {
         var b = router.deployments().budgets();
         if (b.isEmpty()) {
             return;
         }
-        String over = b.firstOver(com.llmate.routing.Budgets.requestNames(request.getTenantId(), router.effectiveTags(request)));
+        List<String> names = com.llmate.routing.Budgets.requestNames(request.getTenantId(), router.effectiveTags(request));
+        String over = b.firstOver(names);
         if (over != null) {
             throw new com.llmate.exception.LlmBudgetExceededException("Budget exceeded for " + over);
         }
+        double projected = projectedCost(request, primary);
+        if (projected <= 0) {
+            return;
+        }
+        for (String name : names) {
+            double left = b.remaining(name);
+            if (projected > left) {
+                throw new com.llmate.exception.LlmBudgetExceededException("Budget exceeded for " + name
+                        + ": projected cost " + projected + " is more than the " + left + " left");
+            }
+        }
+    }
+
+    /** Projected cost of the request at the primary target's price; 0 when no target or no price is known. */
+    private double projectedCost(LlmChatRequest request, java.util.function.Supplier<ProviderResolution> primary) {
+        ProviderResolution p;
+        try {
+            p = primary.get();
+        } catch (RuntimeException e) {
+            return 0; // no route: the routing call reports it
+        }
+        if (p == null) {
+            return 0;
+        }
+        var price = router.deployments().price(p).orElse(null);
+        int prompt = com.llmate.routing.ContextWindowCheck.estimateTokens(request, p.resolvedModel());
+        int out = request.getMaxTokens() == null ? 0 : request.getMaxTokens();
+        CostCalculator.Cost c = adjusted(p.resolvedProvider(), CostCalculator.of(price, LlmUsage.of(prompt, out)));
+        return c == null ? 0 : c.total();
     }
 
     /** Adds the cost of a served call to the budget windows of its provider and deployment. */

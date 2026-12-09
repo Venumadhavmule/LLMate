@@ -128,6 +128,12 @@ public final class Budgets {
         }
     }
 
+    /** Money left in the current window of {@code name}; positive infinity when it has no budget. */
+    public double remaining(String name) {
+        Limit l = limits.get(name.toLowerCase(Locale.ROOT));
+        return l == null ? Double.POSITIVE_INFINITY : Math.max(0, l.limit() - spent(name));
+    }
+
     public boolean isOver(String name) {
         Limit l = limits.get(name.toLowerCase(Locale.ROOT));
         return l != null && spent(name) >= l.limit();

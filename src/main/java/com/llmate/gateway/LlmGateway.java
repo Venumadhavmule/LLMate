@@ -866,7 +866,7 @@ public class LlmGateway {
     }
 
     private void checkRequestBudget(LlmChatRequest request) {
-        costs.checkRequestBudget(request);
+        costs.checkRequestBudget(request, () -> router.resolve(request));
     }
 
     private void recordSpend(ProviderResolution served, double cost) {
