@@ -1,6 +1,7 @@
 package com.llmate.routing;
 
 import com.llmate.config.LlmateProperties;
+import com.llmate.exception.LlmNoDeploymentException;
 import com.llmate.exception.LlmNoProviderFoundException;
 import com.llmate.provider.ProviderRegistry;
 import org.junit.jupiter.api.Test;
@@ -43,7 +44,45 @@ class CandidateFilterTest {
         r.setCandidateFilters(List.of((g, c) -> c.stream().filter(d -> d.model().equals("m-b")).toList()));
         assertThat(r.pick("g", k -> false).orElseThrow().describe()).isEqualTo("g-2/m-b");
         r.setCandidateFilters(List.of((g, c) -> List.of()));
-        assertThatThrownBy(() -> r.pick("g", k -> false)).isInstanceOf(LlmNoProviderFoundException.class);
+        assertThatThrownBy(() -> r.pick("g", k -> false)).isInstanceOf(LlmNoDeploymentException.class)
+                .satisfies(ex -> {
+                    assertThat(((LlmNoDeploymentException) ex).getErrorCode())
+                            .isEqualTo(com.llmate.exception.LlmErrorCode.LLM_NO_DEPLOYMENT);
+                    assertThat(ex.getMessage()).contains("'g'", "custom filter", "2 candidate(s)");
+                });
+    }
+
+    @Test
+    void requestAwareFilterSeesTheBatchAndTheRequestSize() {
+        DeploymentRegistry r = registry(0.1);
+        List<PickContext> seen = new ArrayList<>();
+        // keeps only m-b when the batch is larger than 4 inputs (as LiteLLM's request-aware plugins do)
+        CandidateFilter bigBatchOnly = new CandidateFilter() {
+            @Override
+            public List<Deployment> filter(String group, List<Deployment> candidates) {
+                throw new AssertionError("the request-aware method must be the one called");
+            }
+
+            @Override
+            public List<Deployment> filter(PickContext ctx, List<Deployment> candidates) {
+                seen.add(ctx);
+                return ctx.batchSize() > 4
+                        ? candidates.stream().filter(d -> d.model().equals("m-b")).toList()
+                        : candidates;
+            }
+        };
+        r.setCandidateFilters(List.of(bigBatchOnly));
+        assertThat(r.pick("g", k -> false).orElseThrow().describe()).isEqualTo("g-1/m-a");
+        assertThat(r.withBatchSize(8, () -> r.pick("g", k -> false).orElseThrow().describe())).isEqualTo("g-2/m-b");
+        assertThat(seen.get(0)).isEqualTo(new PickContext("g", null, 0, 0, 0));
+        assertThat(seen.get(1).batchSize()).isEqualTo(8);
+        // the request size set by the gateway reaches the filter too
+        assertThat(r.withRequestSize(120, 30, () -> r.pick("g", k -> false, null, java.util.Set.of("eu"), java.util.Map.of())
+                .orElseThrow()).describe()).isEqualTo("g-1/m-a");
+        PickContext sized = seen.get(2);
+        assertThat(sized.promptTokens()).isEqualTo(120);
+        assertThat(sized.outputTokens()).isEqualTo(30);
+        assertThat(sized.tags()).containsExactly("eu");
     }
 
     @Test

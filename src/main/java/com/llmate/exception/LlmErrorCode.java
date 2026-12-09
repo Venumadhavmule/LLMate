@@ -12,6 +12,7 @@ public enum LlmErrorCode {
   LLM_PERMISSION_DENIED("UpstreamPermissionDenied", 403),
   LLM_TIMEOUT("UpstreamTimeout", 504),
   LLM_UNAVAILABLE("UpstreamUnavailable", 503),
+  LLM_NO_DEPLOYMENT("NoDeployment", 503),
   LLM_INTERNAL_ERROR("InternalError", 500);
 
   private final String code;

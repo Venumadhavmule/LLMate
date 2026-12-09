@@ -41,7 +41,7 @@ public class LlmException extends RuntimeException {
             case LLM_BAD_REQUEST -> LlmFailureKind.BAD_REQUEST;
             case LLM_CONTEXT_WINDOW -> LlmFailureKind.CONTEXT_WINDOW_EXCEEDED;
             case LLM_CONTENT_POLICY -> LlmFailureKind.CONTENT_POLICY;
-            case LLM_PROVIDER_NOT_FOUND -> LlmFailureKind.NOT_FOUND;
+            case LLM_PROVIDER_NOT_FOUND, LLM_NO_DEPLOYMENT -> LlmFailureKind.NOT_FOUND;
             case LLM_TIMEOUT -> LlmFailureKind.TIMEOUT;
             case LLM_UNAVAILABLE -> LlmFailureKind.SERVICE_UNAVAILABLE;
             default -> LlmFailureKind.UNKNOWN;

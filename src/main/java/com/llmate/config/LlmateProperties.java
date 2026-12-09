@@ -248,6 +248,10 @@ public class LlmateProperties {
         private Integer maxBatchSize;
         public Integer getMaxBatchSize() { return maxBatchSize; }
         public void setMaxBatchSize(Integer v) { this.maxBatchSize = v; }
+        /** Region of this deployment (LiteLLM {@code litellm_params.region_name}). A request naming {@code providerOptions.allowed_model_region} keeps only deployments whose region equals it; a deployment without a region is dropped by such a request. Unset = no region. */
+        private String region;
+        public String getRegion() { return region; }
+        public void setRegion(String v) { this.region = v; }
         public Integer getMaxInputTokens() { return maxInputTokens; }
         public void setMaxInputTokens(Integer v) { this.maxInputTokens = v; }
         /** Largest completion this deployment can produce (LiteLLM {@code model_info.max_output_tokens}); shown in /models. */

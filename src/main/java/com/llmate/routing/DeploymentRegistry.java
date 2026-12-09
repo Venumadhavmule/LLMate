@@ -59,6 +59,47 @@ public class DeploymentRegistry {
     private final Map<String, Integer> maxBatchSize = new java.util.concurrent.ConcurrentHashMap<>();
     /** Number of inputs of the embedding call being routed on this thread; null = not an embedding call. */
     private final ThreadLocal<Integer> batchSize = new ThreadLocal<>();
+    /** Deployment id (lower case) to its configured {@code region}. */
+    private final Map<String, String> regions = new java.util.concurrent.ConcurrentHashMap<>();
+    /** The request's {@code allowed_model_region} on this thread; null = no region constraint. */
+    private final ThreadLocal<String> allowedRegion = new ThreadLocal<>();
+
+    /**
+     * Runs {@code pick} with the request's allowed region (LiteLLM {@code allowed_model_region}): only deployments whose
+     * region equals it are candidates. Null = no constraint.
+     */
+    public <T> T withAllowedRegion(String region, java.util.function.Supplier<T> pick) {
+        String before = allowedRegion.get();
+        if (region == null) {
+            return pick.get();
+        }
+        allowedRegion.set(region);
+        try {
+            return pick.get();
+        } finally {
+            if (before == null) {
+                allowedRegion.remove();
+            } else {
+                allowedRegion.set(before);
+            }
+        }
+    }
+
+    /**
+     * Keeps the deployments of the request's allowed region. A deployment without a region is dropped; none left = no
+     * deployment (no fallback to the whole group, as LiteLLM's region pre-call check).
+     */
+    private List<Entry> fitRegion(String group, List<Entry> all) {
+        String want = allowedRegion.get();
+        if (want == null) {
+            return all;
+        }
+        List<Entry> inRegion = all.stream().filter(e -> want.equals(regions.get(e.deployment().id().toLowerCase(Locale.ROOT)))).toList();
+        if (inRegion.isEmpty()) {
+            throw new com.llmate.exception.LlmNoDeploymentException(group, "allowed_model_region", all.size());
+        }
+        return inRegion;
+    }
 
     /** Runs {@code call} with the batch size known, so deployments with a {@code max-batch-size} below it are skipped. */
     public <T> T withBatchSize(int inputs, java.util.function.Supplier<T> call) {
@@ -551,6 +592,9 @@ public class DeploymentRegistry {
             }
             maxBatchSize.put(id.toLowerCase(Locale.ROOT), e.getMaxBatchSize());
         }
+        if (e.getRegion() != null && !e.getRegion().isBlank()) {
+            regions.put(id.toLowerCase(Locale.ROOT), e.getRegion().trim());
+        }
         if (e.getProviderAffinityHeader() != null && !e.getProviderAffinityHeader().isBlank()) {
             affinityHeaders.put(id.toLowerCase(Locale.ROOT), e.getProviderAffinityHeader().trim());
         }
@@ -874,12 +918,13 @@ public class DeploymentRegistry {
         if (requestTags != null && !requestTags.isEmpty()) {
             all = filterByTags(all, requestTags);
         }
+        all = fitRegion(group, all);
         List<Entry> healthy = all.stream().filter(e -> !coolingDown.test(e.resolution().describe())).toList();
         List<Entry> pool = healthy.isEmpty() ? all : healthy;
         // soft parallel / rpm / tpm caps: skip saturated deployments while others are free (safety net: never empty the pool)
         List<Entry> free = pool.stream().filter(e -> !saturated(e)).toList();
         pool = free.isEmpty() ? pool : free;
-        pool = customFilters(group, pool);
+        pool = customFilters(pickContext(group, requestTags), pool);
         pool = fitBatch(group, pool);
         int tier = pool.stream().mapToInt(e -> e.deployment().order()).min().orElse(1);
         SelectionStrategy chosen = override != null ? override : strategyOf(group);
@@ -916,8 +961,15 @@ public class DeploymentRegistry {
         this.candidateFilters = filters == null ? List.of() : List.copyOf(filters);
     }
 
+    /** The pick's context: the group and tags, plus the request size and batch size set on this thread. */
+    private PickContext pickContext(String group, Set<String> tags) {
+        double[] size = requestSize.get();
+        Integer n = batchSize.get();
+        return new PickContext(group, tags, size == null ? 0 : size[0], size == null ? 0 : size[1], n == null ? 0 : n);
+    }
+
     /** Applies the {@link CandidateFilter} beans in order; an empty answer fails the pick. */
-    private List<Entry> customFilters(String group, List<Entry> pool) {
+    private List<Entry> customFilters(PickContext ctx, List<Entry> pool) {
         List<CandidateFilter> fs = candidateFilters;
         if (fs.isEmpty()) {
             return pool;
@@ -925,12 +977,13 @@ public class DeploymentRegistry {
         List<Entry> cur = pool;
         for (CandidateFilter f : fs) {
             Set<String> keep = new java.util.HashSet<>();
-            for (Deployment d : f.filter(group, cur.stream().map(Entry::deployment).toList())) {
+            for (Deployment d : f.filter(ctx, cur.stream().map(Entry::deployment).toList())) {
                 keep.add(d.id());
             }
+            int before = cur.size();
             cur = cur.stream().filter(e -> keep.contains(e.deployment().id())).toList();
             if (cur.isEmpty()) {
-                throw new com.llmate.exception.LlmNoProviderFoundException(null, group);
+                throw new com.llmate.exception.LlmNoDeploymentException(ctx.group(), f.name(), before);
             }
         }
         return cur;
@@ -1074,33 +1127,41 @@ public class DeploymentRegistry {
 
     /** Keeps the candidates the strategy prefers; the weighted random pick then breaks the ties. */
     private List<Entry> narrow(SelectionStrategy strategy, List<Entry> pool) {
-        return switch (strategy) {
-            case SIMPLE_SHUFFLE, CUSTOM -> pool;
-            case LEAST_BUSY -> {
-                int min = pool.stream().mapToInt(e -> stats.inFlight(e.resolution().describe())).min().orElse(0);
-                yield pool.stream().filter(e -> stats.inFlight(e.resolution().describe()) == min).toList();
-            }
-            case LOWEST_LATENCY -> {
-                // no sample (-1) sorts first so every deployment gets measured
-                double min = pool.stream().mapToDouble(e -> stats.latency(e.resolution().describe())).min().orElse(-1);
-                // latency-buffer: every deployment within (1 + buffer) x the best measured latency stays eligible
-                double limit = min <= 0 ? min : min * (1 + latencyBuffer);
-                yield pool.stream().filter(e -> stats.latency(e.resolution().describe()) <= limit).toList();
-            }
-            case LOWEST_COST -> {
-                java.util.function.ToDoubleFunction<Entry> c = e -> effectiveCost(e.deployment());
-                double min = pool.stream().mapToDouble(c).min().orElse(Double.MAX_VALUE);
-                yield pool.stream().filter(e -> c.applyAsDouble(e) == min).toList();
-            }
-            case LOWEST_USAGE -> {
-                long minTok = pool.stream().mapToLong(e -> stats.tokensLastMinute(e.resolution().describe())).min().orElse(0);
-                List<Entry> byTok = pool.stream()
-                        .filter(e -> stats.tokensLastMinute(e.resolution().describe()) == minTok).toList();
-                int minReq = byTok.stream().mapToInt(e -> stats.requestsLastMinute(e.resolution().describe())).min().orElse(0);
-                yield byTok.stream().filter(e -> stats.requestsLastMinute(e.resolution().describe()) == minReq).toList();
-            }
-        };
+        return RoutingStrategies.of(strategy).narrow(strategyProbes, pool);
     }
+
+    /** The live numbers the built-in strategies read, keyed by the deployment's stats key. */
+    private final RoutingStrategy.Probes strategyProbes = new RoutingStrategy.Probes() {
+        @Override
+        public int inFlight(Entry e) {
+            return stats.inFlight(e.resolution().describe());
+        }
+
+        @Override
+        public double latency(Entry e) {
+            return stats.latency(e.resolution().describe());
+        }
+
+        @Override
+        public double cost(Entry e) {
+            return effectiveCost(e.deployment());
+        }
+
+        @Override
+        public long tokensLastMinute(Entry e) {
+            return stats.tokensLastMinute(e.resolution().describe());
+        }
+
+        @Override
+        public int requestsLastMinute(Entry e) {
+            return stats.requestsLastMinute(e.resolution().describe());
+        }
+
+        @Override
+        public double latencyBuffer() {
+            return latencyBuffer;
+        }
+    };
 
     public boolean affinityEnabled() {
         return affinityEnabled && affinityTtlMs > 0;

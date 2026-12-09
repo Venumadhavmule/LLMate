@@ -169,8 +169,18 @@ public class LlmRouter {
     }
 
     private ProviderResolution resolveUnfiltered(LlmChatRequest request) {
-        return deployments.withRequestSize(ContextWindowCheck.estimateTokens(request),
-                request.getMaxTokens() == null ? 0 : request.getMaxTokens(), () -> resolveSized(request));
+        return deployments.withAllowedRegion(allowedRegion(request), () -> deployments.withRequestSize(
+                ContextWindowCheck.estimateTokens(request),
+                request.getMaxTokens() == null ? 0 : request.getMaxTokens(), () -> resolveSized(request)));
+    }
+
+    /** Per-request {@code providerOptions.allowed_model_region} (LiteLLM {@code allowed_model_region}), trimmed; null when absent or blank. */
+    static String allowedRegion(LlmChatRequest request) {
+        Object v = request.getProviderOptions() == null ? null : request.getProviderOptions().get("allowed_model_region");
+        if (v == null || v.toString().isBlank()) {
+            return null;
+        }
+        return v.toString().trim();
     }
 
     private ProviderResolution resolveSized(LlmChatRequest request) {
