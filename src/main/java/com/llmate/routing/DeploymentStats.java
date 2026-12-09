@@ -52,6 +52,41 @@ public final class DeploymentStats {
         }
     }
 
+    /**
+     * A claim of {@code n} estimated tokens on the minute's budget, taken before a call so concurrent calls see it
+     * (LiteLLM {@code enforce_model_rate_limits}). {@link #settle} replaces it with the real usage; settling with 0 refunds it.
+     */
+    public final class Reservation {
+        private final ArrayDeque<long[]> queue;
+        private final long[] entry;
+        private boolean settled;
+
+        private Reservation(ArrayDeque<long[]> queue, long[] entry) {
+            this.queue = queue;
+            this.entry = entry;
+        }
+
+        /** Replaces the estimate by {@code actualTokens}; only the first call counts. */
+        public void settle(long actualTokens) {
+            synchronized (queue) {
+                if (!settled) {
+                    settled = true;
+                    entry[1] = Math.max(0, actualTokens);
+                }
+            }
+        }
+    }
+
+    /** Reserves {@code estimatedTokens} (> 0) on {@code key}'s minute budget. */
+    public Reservation reserveTokens(String key, long estimatedTokens) {
+        ArrayDeque<long[]> q = tokens.computeIfAbsent(key, k -> new ArrayDeque<>());
+        long[] e = { clock.getAsLong(), Math.max(0, estimatedTokens) };
+        synchronized (q) {
+            q.addLast(e);
+        }
+        return new Reservation(q, e);
+    }
+
     public int requestsLastMinute(String key) {
         return (int) sum(requests, key);
     }

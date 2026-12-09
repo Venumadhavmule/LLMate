@@ -3,7 +3,8 @@
 
 Usage: gen-model-catalog.py <litellm json> <output json>
 Keeps chat / embedding models of the providers LLMate has adapters for, keyed "<llmate provider>/<model>".
-Fields: in (max input tokens), inCost / outCost (USD per million tokens), mode, vision, tools, json.
+Tier (prompt tokens above tierTokens): inCostAbove, outCostAbove, cacheReadCostAbove, cacheWriteCostAbove.
+Fields: in (max input tokens), inCost / outCost / cacheReadCost / cacheWriteCost (USD per million tokens), mode, vision, tools, json.
 """
 import json, sys
 
@@ -30,9 +31,23 @@ for key, v in src.items():
         e["in"] = v["max_input_tokens"]
     elif isinstance(v.get("max_tokens"), int):
         e["in"] = v["max_tokens"]
-    for src_k, dst in (("input_cost_per_token", "inCost"), ("output_cost_per_token", "outCost")):
+    for src_k, dst in (("input_cost_per_token", "inCost"), ("output_cost_per_token", "outCost"),
+                       ("cache_read_input_token_cost", "cacheReadCost"),
+                       ("cache_creation_input_token_cost", "cacheWriteCost")):
         if isinstance(v.get(src_k), (int, float)):
             e[dst] = round(v[src_k] * 1e6, 6)
+    # one tier: the lowest "<field>_above_<N>k_tokens" threshold (plain variants only, no _batches/_flex/...)
+    import re
+    tiers = sorted({int(m.group(1)) for k2 in v for m in [re.fullmatch(r"input_cost_per_token_above_(\d+)k_tokens", k2)] if m})
+    if tiers:
+        n = tiers[0]
+        e["tierTokens"] = n * 1000
+        for src_k, dst in (("input_cost_per_token", "inCostAbove"), ("output_cost_per_token", "outCostAbove"),
+                           ("cache_read_input_token_cost", "cacheReadCostAbove"),
+                           ("cache_creation_input_token_cost", "cacheWriteCostAbove")):
+            x = v.get("%s_above_%dk_tokens" % (src_k, n))
+            if isinstance(x, (int, float)):
+                e[dst] = round(x * 1e6, 6)
     e["mode"] = "embedding" if v["mode"] == "embedding" else "chat"
     if v.get("supports_vision"):
         e["vision"] = True

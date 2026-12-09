@@ -50,6 +50,7 @@ class ParityPhaseATest {
         final LlmateProperties props = new LlmateProperties();
         final FakeFactory factory = new FakeFactory();
         final List<Duration> sleeps = new ArrayList<>();
+        final RoutingMetrics metrics = RoutingMetrics.none();
         LlmRouter router;
         com.llmate.gateway.LlmGateway gateway;
 
@@ -60,8 +61,44 @@ class ParityPhaseATest {
             router = new LlmRouter(registry, props, dr);
             gateway = new com.llmate.gateway.LlmGateway(router, registry, List.of(),
                     new com.llmate.memory.LlmChatMemoryService(), props, new RetryPolicy(props),
-                    RoutingMetrics.none(), sleeps::add, () -> 0.0);
+                    metrics, sleeps::add, () -> 0.0);
         }
+    }
+
+    @Test
+    void listenerReceivesTheFinalRoutingDecisionOfACall() {
+        LlmateProperties.ModelEntry e = entry("g", "m");
+        e.setInputCostPerMillion(1_000_000.0);
+        e.setOutputCostPerMillion(3_000_000.0);
+        Setup s = new Setup(e);
+        List<RoutingDecision> seen = new ArrayList<>();
+        s.metrics.addListener(new RoutingListener() {
+            @Override public void onDecision(RoutingDecision d) { seen.add(d); }
+        });
+        s.factory.made.get("g-1").thenOk("x");
+        s.gateway.chat(request(null, "g"));
+        assertThat(seen).hasSize(1);
+        assertThat(seen.get(0).operation()).isEqualTo("chat");
+        assertThat(seen.get(0).requested()).isEqualTo("g");
+        assertThat(seen.get(0).served()).isNotNull();
+        assertThat(seen.get(0).cost()).isEqualTo(4.0);
+        assertThat(seen.get(0).error()).isNull();
+    }
+
+    @Test
+    void listenerSeesEveryAttemptAndCacheHits() {
+        Setup s = new Setup(entry("g", "m"));
+        List<String> ev = new ArrayList<>();
+        s.metrics.addListener(new RoutingListener() {
+            @Override public void onAttempt(String t) { ev.add("attempt:" + t); }
+            @Override public void onCacheHit(String g) { ev.add("hit:" + g); }
+        });
+        s.factory.made.get("g-1").thenOk("x");
+        s.gateway.chat(request(null, "g"));
+        s.metrics.cache(true, "g");
+        assertThat(ev).hasSize(2);
+        assertThat(ev.get(0)).startsWith("attempt:g-1");
+        assertThat(ev.get(1)).isEqualTo("hit:g");
     }
 
     @Test

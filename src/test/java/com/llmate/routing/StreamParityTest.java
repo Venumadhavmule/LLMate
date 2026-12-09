@@ -62,6 +62,31 @@ class StreamParityTest {
     }
 
     @Test
+    void deploymentStreamUsageFalseTurnsOffTheUsageRequest() {
+        props.setModelList(new ArrayList<>(List.of(entryNoUsage())));
+        ProviderRegistry registry = new ProviderRegistry(List.of());
+        DeploymentRegistry dr = new DeploymentRegistry(props, registry, List.of(factory), () -> 0.0);
+        router = new LlmRouter(registry, props, dr);
+        gateway = new com.llmate.gateway.LlmGateway(router, registry, List.of(),
+                new com.llmate.memory.LlmChatMemoryService(), props, new RetryPolicy(props),
+                RoutingMetrics.none(), d -> { }, () -> 0.0);
+        factory.made.get("g-1").thenStream(StreamParityTest::streamWithUsage);
+        gateway.chatStream(request(null, "g")).collectList().block();
+        var sent = factory.made.get("g-1").calls.get(0);
+        assertThat(com.llmate.provider.StreamUsage.disabled(sent)).isTrue();
+        assertThat(com.llmate.provider.StreamUsage.disabled(request(null, "g"))).isFalse();
+    }
+
+    private static LlmateProperties.ModelEntry entryNoUsage() {
+        LlmateProperties.ModelEntry e = new LlmateProperties.ModelEntry();
+        e.setName("g");
+        e.setModel("m");
+        e.setBaseUrl("http://x");
+        e.setStreamUsage(false);
+        return e;
+    }
+
+    @Test
     void streamTokensAreCountedOnTheDeployment() {
         setup();
         factory.made.get("g-1").thenStream(StreamParityTest::streamWithUsage);
@@ -136,5 +161,45 @@ class StreamParityTest {
         assertThat(routing.get("fallbackDepth")).isEqualTo(0);
         assertThat(routing.get("retries")).isEqualTo(1);
         assertThat(routing.get("servedBy")).isEqualTo("g-2/m-b");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void routingSummaryIsSentBeforeTheErrorOfAFailedStream() {
+        setup();
+        factory.made.get("g-1").thenStream(() -> Flux.error(
+                new com.llmate.exception.LlmProviderException("g-1", "boom", 400)));
+        var req = request(null, "g");
+        req.setProviderOptions(Map.of("include_routing", true));
+        List<LlmStreamChunk> seen = new ArrayList<>();
+        var result = gateway.chatStream(req).doOnNext(seen::add).materialize().collectList().block(java.time.Duration.ofSeconds(5));
+        assertThat(result.get(result.size() - 1).isOnError()).isTrue();
+        assertThat(seen).hasSize(1);
+        assertThat(seen.get(0).getProviderOptions()).containsKey("routing");
+    }
+
+    @Test
+    void blockingChatCanCarryCandidatesAndStrategy() {
+        LlmateProperties.ModelEntry a = new LlmateProperties.ModelEntry();
+        a.setName("g");
+        a.setModel("m-a");
+        a.setBaseUrl("http://x");
+        a.setWeight(1.0);
+        props.setModelList(new ArrayList<>(List.of(a)));
+        ProviderRegistry registry = new ProviderRegistry(List.of());
+        DeploymentRegistry dr = new DeploymentRegistry(props, registry, List.of(factory), () -> 0.0);
+        router = new LlmRouter(registry, props, dr);
+        gateway = new com.llmate.gateway.LlmGateway(router, registry, List.of(),
+                new com.llmate.memory.LlmChatMemoryService(), props, new RetryPolicy(props),
+                RoutingMetrics.none(), d -> { }, () -> 0.0);
+        factory.made.get("g-1").thenOk("hi");
+        var plain = gateway.chat(request(null, "g"));
+        assertThat(plain.getCandidates()).isNull();
+        var req = request(null, "g");
+        req.setProviderOptions(Map.of("include_routing", true));
+        var r = gateway.chat(req);
+        assertThat(r.getCandidates()).containsExactly(Map.of("key", "g-1/m-a", "status", "eligible"));
+        assertThat(r.getStrategy()).isNotBlank();
+        assertThat(com.llmate.dto.ChatResponseDto.routingOf(r)).containsKeys("candidates", "strategy");
     }
 }

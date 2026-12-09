@@ -36,11 +36,16 @@ public class DeploymentRegistry {
     private final Map<String, Duration> timeouts = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, Duration> streamTimeouts = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, Duration> streamIdleTimeouts = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Deployments configured with {@code stream-usage=false}. */
+    private final java.util.Set<String> noStreamUsage = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final Map<String, Integer> numRetries = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, Integer> maxInputTokens = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Deployment id to {vision, tools, json} overrides of the catalogue flags (null entry = not overridden). */
+    private final Map<String, Boolean[]> capabilityOverrides = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, String> modelInfoKeys = new java.util.concurrent.ConcurrentHashMap<>();
     /** Deployment id to the capabilities it serves, when {@code supported-endpoints} is configured. */
     private final Map<String, Set<com.llmate.model.LlmCapability>> endpoints = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Boolean> dropParams = new java.util.concurrent.ConcurrentHashMap<>();
     private final Set<String> noHealthCheck = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private volatile Map<String, List<Entry>> byGroup = new LinkedHashMap<>();
     /** User-declared wildcard entries ({@code name: "openai/*"}), most specific first. */
@@ -215,7 +220,9 @@ public class DeploymentRegistry {
                 e.getMaxParallelRequests(), e.getRpm(), e.getTpm(), e.getCooldownTime(),
                 e.getTags().stream().filter(t -> t != null && !t.isBlank())
                         .map(t -> t.trim().toLowerCase(Locale.ROOT)).collect(java.util.stream.Collectors.toSet()));
-        LlmProviderAdapter adapter = f.create(d);
+        java.time.Duration hardLimit = e.getTimeout() != null && !e.getTimeout().isNegative() && !e.getTimeout().isZero()
+                ? e.getTimeout() : null;
+        LlmProviderAdapter adapter = f.create(d, hardLimit);
         providers.register(adapter);
         target.computeIfAbsent(group.toLowerCase(Locale.ROOT), k -> new ArrayList<>())
                 .add(new Entry(d, new ProviderResolution(adapter, id, d.model(), group)));
@@ -231,7 +238,12 @@ public class DeploymentRegistry {
             if (in < 0 || out < 0) {
                 throw new IllegalStateException(where + ": 'input-cost-per-million' and 'output-cost-per-million' must be >= 0");
             }
-            prices.put(id, new double[] {in, out});
+            Double cr = e.getCacheReadCostPerMillion();
+            Double cw = e.getCacheWriteCostPerMillion();
+            if ((cr != null && cr < 0) || (cw != null && cw < 0)) {
+                throw new IllegalStateException(where + ": 'cache-read-cost-per-million' and 'cache-write-cost-per-million' must be >= 0");
+            }
+            prices.put(id, new double[] {in, out, cr == null ? Double.NaN : cr, cw == null ? Double.NaN : cw});
         }
         if (e.getTimeout() != null) {
             if (e.getTimeout().isNegative() || e.getTimeout().isZero()) {
@@ -257,11 +269,17 @@ public class DeploymentRegistry {
             }
             numRetries.put(id, e.getNumRetries());
         }
+        if (Boolean.FALSE.equals(e.getStreamUsage())) {
+            noStreamUsage.add(id);
+        }
         if (e.getMaxInputTokens() != null) {
             if (e.getMaxInputTokens() <= 0) {
                 throw new IllegalStateException(where + ": 'max-input-tokens' must be > 0");
             }
             maxInputTokens.put(id, e.getMaxInputTokens());
+        }
+        if (e.getSupportsVision() != null || e.getSupportsTools() != null || e.getSupportsJson() != null) {
+            capabilityOverrides.put(id, new Boolean[] {e.getSupportsVision(), e.getSupportsTools(), e.getSupportsJson()});
         }
         if (e.getModelInfoKey() != null && !e.getModelInfoKey().isBlank()) {
             if (catalog.find(null, e.getModelInfoKey()).isEmpty()) {
@@ -272,6 +290,9 @@ public class DeploymentRegistry {
         }
         if (!e.getSupportedEndpoints().isEmpty()) {
             endpoints.put(id, parseEndpoints(e.getSupportedEndpoints(), where));
+        }
+        if (e.getDropParams() != null) {
+            dropParams.put(id, e.getDropParams());
         }
         if (Boolean.FALSE.equals(e.getHealthCheck())) {
             noHealthCheck.add(id);
@@ -299,6 +320,11 @@ public class DeploymentRegistry {
     public boolean serves(String deploymentId, com.llmate.model.LlmCapability cap) {
         Set<com.llmate.model.LlmCapability> s = deploymentId == null ? null : endpoints.get(deploymentId.toLowerCase(Locale.ROOT));
         return s == null || s.contains(cap);
+    }
+
+    /** The deployment's own {@code drop-params}, or null when unset (router default applies). */
+    public Boolean dropParamsOf(String id) {
+        return id == null ? null : dropParams.get(id.toLowerCase(Locale.ROOT));
     }
 
     /** True for a deployment configured with {@code health-check: false}. */
@@ -517,6 +543,40 @@ public class DeploymentRegistry {
         return Optional.of(pool.get(pool.size() - 1).resolution());
     }
 
+    /** A deployment of a group and why it is (not) a candidate of the next pick. */
+    public record Candidate(String key, String status) {
+    }
+
+    /**
+     * Every deployment of {@code group} with its status for the next pick: {@code tag-filtered}, {@code cooldown},
+     * {@code limit} (a soft cap reached), {@code lower-order} (a better order tier is available),
+     * {@code not-preferred} (the strategy narrows it out) or {@code eligible}. Mirrors the filters of
+     * {@link #pick}, including their "never empty the pool" safety nets.
+     */
+    public List<Candidate> candidates(String group, Predicate<String> coolingDown, SelectionStrategy override,
+                                      Set<String> requestTags) {
+        List<Entry> all = byGroup.get(group == null ? "" : group.toLowerCase(Locale.ROOT));
+        if (all == null) {
+            return List.of();
+        }
+        Map<String, String> status = new java.util.LinkedHashMap<>();
+        all.forEach(e -> status.put(e.resolution().describe(), "tag-filtered"));
+        List<Entry> cur = requestTags == null || requestTags.isEmpty() ? all : filterByTags(all, requestTags);
+        cur.forEach(e -> status.put(e.resolution().describe(), "cooldown"));
+        List<Entry> healthy = cur.stream().filter(e -> !coolingDown.test(e.resolution().describe())).toList();
+        List<Entry> pool = healthy.isEmpty() ? cur : healthy;
+        pool.forEach(e -> status.put(e.resolution().describe(), "limit"));
+        List<Entry> free = pool.stream().filter(e -> !saturated(e)).toList();
+        pool = free.isEmpty() ? pool : free;
+        pool.forEach(e -> status.put(e.resolution().describe(), "lower-order"));
+        int tier = pool.stream().mapToInt(e -> e.deployment().order()).min().orElse(1);
+        pool = pool.stream().filter(e -> e.deployment().order() == tier).toList();
+        pool.forEach(e -> status.put(e.resolution().describe(), "not-preferred"));
+        narrow(override != null ? override : strategyOf(group), pool)
+                .forEach(e -> status.put(e.resolution().describe(), "eligible"));
+        return status.entrySet().stream().map(x -> new Candidate(x.getKey(), x.getValue())).toList();
+    }
+
     /** LiteLLM simple-shuffle: explicit weight, else rpm, else tpm, else uniform. */
     private static double effectiveWeight(LlmateProperties.ModelEntry e) {
         if (e.getWeight() != null) {
@@ -540,6 +600,29 @@ public class DeploymentRegistry {
             }
         }
         return false;
+    }
+
+    /** The deployment behind {@code key} ({@code id/model}), or null for an unknown key. */
+    public Deployment deploymentOf(String key) {
+        for (List<Entry> l : byGroup.values()) {
+            for (Entry e : l) {
+                if (e.resolution().describe().equals(key)) {
+                    return e.deployment();
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Remaining budget of a deployment in the current minute: {@code {requests, tokens}}, each -1 when that cap is not
+     * configured (rpm / tpm = 0), never below 0. Feeds the {@code x-ratelimit-remaining-*} headers.
+     */
+    public long[] remaining(Deployment d) {
+        String key = d.id() + "/" + d.model();
+        return new long[] {
+                d.rpm() > 0 ? Math.max(0, d.rpm() - stats.requestsLastMinute(key)) : -1,
+                d.tpm() > 0 ? Math.max(0, d.tpm() - stats.tokensLastMinute(key)) : -1};
     }
 
     private boolean saturated(Entry e) {
@@ -629,6 +712,11 @@ public class DeploymentRegistry {
         return timeouts.get(deploymentId);
     }
 
+    /** False when the deployment is configured with {@code stream-usage=false}. */
+    public boolean streamUsage(String deploymentId) {
+        return !noStreamUsage.contains(deploymentId);
+    }
+
     /** Retry budget configured on a deployment (by id), or null. */
     public Integer numRetriesOf(String deploymentId) {
         return numRetries.get(deploymentId);
@@ -684,6 +772,14 @@ public class DeploymentRegistry {
      * USD (or any unit) per million tokens {input, output} for the response cost: deployment input / output price,
      * else the deployment's blended price for both, else the catalogue entry of the upstream model. Empty = unpriced.
      */
+    /** {@code "deployment"} when the price of the deployment is configured on it, {@code "catalogue"} when it comes from the catalogue, else null. */
+    public String priceSource(Deployment d) {
+        if (prices.containsKey(d.id()) || costs.containsKey(d.id())) {
+            return "deployment";
+        }
+        return info(d).filter(i -> i.inCost() != null || i.outCost() != null).isPresent() ? "catalogue" : null;
+    }
+
     public Optional<double[]> price(ProviderResolution r) {
         Optional<Deployment> d = deploymentOf(r);
         if (d.isPresent()) {
@@ -699,7 +795,40 @@ public class DeploymentRegistry {
         String provider = d.map(Deployment::providerType).orElse(r.resolvedProvider());
         String model = d.map(Deployment::model).orElse(r.resolvedModel());
         return (d.isPresent() ? info(d.get()) : catalog.find(provider, model)).filter(i -> i.inCost() != null || i.outCost() != null)
-                .map(i -> new double[] {i.inCost() == null ? 0 : i.inCost(), i.outCost() == null ? 0 : i.outCost()});
+                .map(DeploymentRegistry::priceOf);
+    }
+
+    /** {input, output, cacheRead, cacheWrite[, tierTokens, inAbove, outAbove, cacheReadAbove, cacheWriteAbove]}, NaN = unknown. */
+    private static double[] priceOf(ModelCatalog.Info i) {
+        double[] base = {i.inCost() == null ? 0 : i.inCost(), i.outCost() == null ? 0 : i.outCost(),
+                nan(i.cacheReadCost()), nan(i.cacheWriteCost())};
+        if (i.tierTokens() == null) {
+            return base;
+        }
+        return new double[] {base[0], base[1], base[2], base[3], i.tierTokens(), nan(i.inCostAbove()), nan(i.outCostAbove()),
+                nan(i.cacheReadCostAbove()), nan(i.cacheWriteCostAbove())};
+    }
+
+    private static double nan(Double d) {
+        return d == null ? Double.NaN : d;
+    }
+
+    /** Size of the request being routed on this thread ({prompt tokens, output tokens}) for the lowest-cost pick; null = unknown. */
+    private final ThreadLocal<double[]> requestSize = new ThreadLocal<>();
+
+    /** Runs {@code pick} with the request size known, so the {@code lowest-cost} strategy prices this request. */
+    public <T> T withRequestSize(double promptTokens, double outputTokens, java.util.function.Supplier<T> pick) {
+        double[] before = requestSize.get();
+        requestSize.set(new double[] {promptTokens, outputTokens});
+        try {
+            return pick.get();
+        } finally {
+            if (before == null) {
+                requestSize.remove();
+            } else {
+                requestSize.set(before);
+            }
+        }
     }
 
     /** Configured price per million tokens of a deployment, or null when unpriced. */
@@ -712,6 +841,21 @@ public class DeploymentRegistry {
      * price, else MAX_VALUE (unpriced sorts last).
      */
     private double effectiveCost(Deployment d) {
+        double[] size = requestSize.get();
+        if (size != null) {
+            // cost of THIS request: input price x estimated prompt tokens + output price x expected output tokens
+            double[] p = prices.get(d.id());
+            if (p == null && costs.get(d.id()) != null) {
+                p = new double[] {costs.get(d.id()), costs.get(d.id())};
+            }
+            if (p == null) {
+                p = info(d).filter(i -> i.inCost() != null || i.outCost() != null).map(DeploymentRegistry::priceOf).orElse(null);
+            }
+            if (p != null) {
+                return p[0] * size[0] + p[1] * size[1];
+            }
+            return Double.MAX_VALUE;
+        }
         Double configured = costs.get(d.id());
         if (configured == null && prices.containsKey(d.id())) {
             double[] p = prices.get(d.id());
@@ -726,7 +870,17 @@ public class DeploymentRegistry {
     /** Catalogue entry of a deployment: its {@code model-info-key} if set, else {@code providerType/model}. */
     public Optional<ModelCatalog.Info> info(Deployment d) {
         String key = modelInfoKeys.get(d.id());
-        return key != null ? catalog.find(null, key) : catalog.find(d.providerType(), d.model());
+        Optional<ModelCatalog.Info> base = key != null ? catalog.find(null, key) : catalog.find(d.providerType(), d.model());
+        Boolean[] o = capabilityOverrides.get(d.id());
+        if (o == null) {
+            return base;
+        }
+        // an override with no catalogue entry: the flags not set stay permissive (unknown model = allowed)
+        ModelCatalog.Info i = base.orElse(new ModelCatalog.Info(null, null, null, "chat", true, true, true));
+        return Optional.of(new ModelCatalog.Info(i.maxInputTokens(), i.inCost(), i.outCost(), i.mode(),
+                o[0] != null ? o[0] : i.vision(), o[1] != null ? o[1] : i.tools(), o[2] != null ? o[2] : i.json(),
+                i.cacheReadCost(), i.cacheWriteCost(), i.tierTokens(), i.inCostAbove(), i.outCostAbove(),
+                i.cacheReadCostAbove(), i.cacheWriteCostAbove(), i.imageCost(), i.charCost(), i.imageCostBySize(), i.reasoning(), i.secondCost()));
     }
 
     /** Context window configured on the deployment a resolution points to, or null. */
@@ -785,7 +939,34 @@ public class DeploymentRegistry {
         if (weightedFailover) {
             sorted = weightedWithinTiers(sorted, matching);
         }
+        SelectionStrategy st = strategyOf(of.group());
+        if (st != SelectionStrategy.SIMPLE_SHUFFLE) {
+            sorted = preferredFirstWithinTiers(sorted, matching, st);
+        }
         return sorted.stream().map(Entry::resolution).toList();
+    }
+
+    /**
+     * Within each (tag match, order) tier, the deployments the group's selection strategy prefers (least busy, lowest
+     * latency, ...) come first, so a failover or immediate re-pick follows the strategy; the rest keep their order.
+     */
+    private List<Entry> preferredFirstWithinTiers(List<Entry> sorted, Set<Entry> matching, SelectionStrategy st) {
+        List<Entry> out = new ArrayList<>();
+        int i = 0;
+        while (i < sorted.size()) {
+            int j = i;
+            Entry h = sorted.get(i);
+            while (j < sorted.size() && matching.contains(sorted.get(j)) == matching.contains(h)
+                    && sorted.get(j).deployment().order() == h.deployment().order()) {
+                j++;
+            }
+            List<Entry> tier = sorted.subList(i, j);
+            List<Entry> preferred = narrow(st, tier);
+            out.addAll(preferred);
+            tier.stream().filter(e -> !preferred.contains(e)).forEach(out::add);
+            i = j;
+        }
+        return out;
     }
 
     /** Re-orders each (tag match, order) tier by repeated weighted random draws without replacement. */

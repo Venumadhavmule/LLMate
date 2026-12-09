@@ -46,6 +46,10 @@ public class ChatResponseDto {
         if (r.getCost() != null) {
             m.put("cost", r.getCost());
         }
+        if (r.getCandidates() != null) {
+            m.put("strategy", r.getStrategy());
+            m.put("candidates", r.getCandidates());
+        }
         if (r.isCacheHit()) {
             m.put("cacheHit", true);
         }

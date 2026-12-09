@@ -18,6 +18,13 @@ public class LlmStreamChunk {
     private boolean finished;
     private LlmUsage usage;
     private Map<String, Object> providerOptions;
+    /** Tool calls carried by this chunk (null = none). */
+    private java.util.List<LlmToolCall> toolCalls;
+
+    public LlmStreamChunk(String id, String provider, String model, String deltaContent, boolean finished,
+                          LlmUsage usage, Map<String, Object> providerOptions) {
+        this(id, provider, model, deltaContent, finished, usage, providerOptions, null);
+    }
 
     public static LlmStreamChunk token(String id, String provider, String model, String delta) {
         return new LlmStreamChunk(id, provider, model, delta, false, null, null);

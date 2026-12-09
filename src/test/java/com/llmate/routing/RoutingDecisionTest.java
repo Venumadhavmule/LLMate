@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -28,5 +29,21 @@ class RoutingDecisionTest {
         assertEquals(List.of(), d.keys());
         assertTrue(d.toLogLine().contains("served=null"));
         assertTrue(d.toLogLine().contains("error=RATE_LIMIT"));
+    }
+
+    @Test
+    void costIsLoggedWhenKnown() {
+        var d = new RoutingDecision("chat", "g", null, "p/m", null, "p/m", 0, 0, null, 0.25);
+        assertTrue(d.toLogLine().endsWith("cost=0.25"));
+        assertFalse(new RoutingDecision("chat", "g", null, "p/m", null, "p/m", 0, 0, null).toLogLine().contains("cost="));
+    }
+
+    @Test
+    void candidatesAreKeptAndLogged() {
+        var d = new RoutingDecision("chat", "g", null, "p/m", null, "p/m", 0, 0, null, null,
+                List.of(java.util.Map.of("key", "p/m", "status", "eligible")));
+        assertEquals("eligible", d.candidates().get(0).get("status"));
+        assertTrue(d.toLogLine().contains("candidates=[{"));
+        assertEquals(List.of(), new RoutingDecision("chat", "g", null, "p/m", null, "p/m", 0, 0, null).candidates());
     }
 }

@@ -32,7 +32,7 @@ public class LlmProviderException extends LlmException {
             return LlmErrorCode.LLM_PROVIDER_ERROR;
         }
         return switch (kind) {
-            case BAD_REQUEST -> LlmErrorCode.LLM_BAD_REQUEST;
+            case BAD_REQUEST, UNSUPPORTED_PARAMS -> LlmErrorCode.LLM_BAD_REQUEST;
             case CONTEXT_WINDOW_EXCEEDED -> LlmErrorCode.LLM_CONTEXT_WINDOW;
             case CONTENT_POLICY -> LlmErrorCode.LLM_CONTENT_POLICY;
             case AUTHENTICATION -> LlmErrorCode.LLM_AUTH_FAILED;

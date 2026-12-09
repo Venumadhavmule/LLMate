@@ -53,12 +53,19 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
   protected final OpenAiChatModel chatModel;
 
   protected OpenAiCompatibleProviderAdapter(String apiKey, String baseUrl) {
+    this(apiKey, baseUrl, null);
+  }
+
+  /** {@code httpTimeout} (nullable) is the hard timeout of the SDK client: the connection is closed when it expires. */
+  protected OpenAiCompatibleProviderAdapter(String apiKey, String baseUrl, java.time.Duration httpTimeout) {
     // The router owns retries: do not let the SDK retry underneath it.
-    this.chatModel = OpenAiChatModel.builder()
-        .options(OpenAiChatOptions.builder()
-            .baseUrl(baseUrl).apiKey(apiKey).maxRetries(0)
-            .model("gpt-4o-mini").temperature(0.7).build())
-        .build();
+    var opts = OpenAiChatOptions.builder()
+        .baseUrl(baseUrl).apiKey(apiKey).maxRetries(0)
+        .model("gpt-4o-mini").temperature(0.7);
+    if (httpTimeout != null) {
+      opts.timeout(httpTimeout);
+    }
+    this.chatModel = OpenAiChatModel.builder().options(opts.build()).build();
     log.info("LLMate >> {} provider ready -> {}", displayName(), baseUrl);
   }
 
@@ -89,7 +96,8 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
             if (delta == null)
               delta = "";
             if (chunk.getResult().getMetadata() != null) {
-              done = "stop".equalsIgnoreCase(chunk.getResult().getMetadata().getFinishReason());
+              done = "stop".equalsIgnoreCase(chunk.getResult().getMetadata().getFinishReason())
+                      || "tool_calls".equalsIgnoreCase(chunk.getResult().getMetadata().getFinishReason());
             }
           }
           return LlmStreamChunk.builder()
@@ -99,6 +107,8 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
                   .deltaContent(delta)
                   .finished(done)
                             .usage(com.llmate.provider.StreamUsage.of(chunk))
+                  .toolCalls(chunk.getResult() == null ? null
+                          : com.llmate.provider.OpenAiChatSupport.toolCalls(chunk.getResult().getOutput()))
                   .build();
         })
         .onErrorMap(this::mapException);
@@ -107,19 +117,32 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
   // -- Helpers --
 
   protected Prompt buildPrompt(LlmChatRequest req) {
-    List<Message> msgs = new ArrayList<>();
-    for (LlmMessage m : req.getMessages()) {
-      msgs.add(switch (m.getRole()) {
-        case SYSTEM -> new SystemMessage(m.getContent());
-        case ASSISTANT -> new AssistantMessage(m.getContent());
-        default -> new UserMessage(m.getContent());
-      });
-    }
+    List<Message> msgs = com.llmate.provider.OpenAiChatSupport.messages(req);
     OpenAiChatOptions.Builder opts = OpenAiChatOptions.builder().model(req.getModel());
+    // ask for the usage chunk of a stream (only sent by Spring AI on streaming calls); cost and limits need it
+    opts.streamUsage(!com.llmate.provider.StreamUsage.disabled(req));
     if (req.getTemperature() != null)
       opts.temperature((double) req.getTemperature());
     if (req.getMaxTokens() != null)
       opts.maxTokens(req.getMaxTokens());
+    if (req.getTopP() != null)
+      opts.topP(req.getTopP());
+    if (req.getStop() != null && !req.getStop().isEmpty())
+      opts.stop(req.getStop());
+    if (req.getSeed() != null)
+      opts.seed(req.getSeed());
+    if (req.getUser() != null)
+      opts.user(req.getUser());
+        if (req.getReasoningEffort() != null)
+          opts.reasoningEffort(req.getReasoningEffort());
+        if ("json_object".equals(req.getResponseFormat()))
+          opts.responseFormat(org.springframework.ai.openai.OpenAiChatModel.ResponseFormat.builder()
+                  .type(org.springframework.ai.openai.OpenAiChatModel.ResponseFormat.Type.JSON_OBJECT).build());
+        else if ("json_schema".equals(req.getResponseFormat()) && req.getResponseSchema() != null)
+          opts.responseFormat(org.springframework.ai.openai.OpenAiChatModel.ResponseFormat.builder()
+                  .type(org.springframework.ai.openai.OpenAiChatModel.ResponseFormat.Type.JSON_SCHEMA)
+                  .jsonSchema(req.getResponseSchema()).build());
+    com.llmate.provider.OpenAiChatSupport.applyTools(opts, req);
     return new Prompt(msgs, opts.build());
   }
 
@@ -132,7 +155,7 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
         content = "";
       if (spring.getResult().getMetadata() != null
           && spring.getResult().getMetadata().getFinishReason() != null) {
-        finishReason = spring.getResult().getMetadata().getFinishReason();
+        finishReason = spring.getResult().getMetadata().getFinishReason().toLowerCase(java.util.Locale.ROOT);
       }
     }
     LlmUsage usage = LlmUsage.empty();
@@ -140,14 +163,22 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
       var u = spring.getMetadata().getUsage();
       int p = u.getPromptTokens() != null ? u.getPromptTokens().intValue() : 0;
       int c = u.getCompletionTokens() != null ? u.getCompletionTokens().intValue() : 0;
-      usage = LlmUsage.of(p, c);
+      usage = com.llmate.provider.UsageDetails.apply(LlmUsage.of(p, c), u);
     }
     return new LlmChatResponse(UUID.randomUUID().toString(), providerId(), req.getModel(),
-        List.of(new LlmChoice(0, LlmMessage.assistant(content), finishReason)),
+        List.of(new LlmChoice(0, assistantMessage(spring, content), finishReason)),
         usage, Instant.now());
   }
 
   protected LlmException mapException(Throwable ex) {
     return ProviderErrorClassifier.classify(providerId(), ex);
+  }
+
+  private static LlmMessage assistantMessage(ChatResponse spring, String content) {
+    LlmMessage m = LlmMessage.assistant(content);
+    if (spring.getResult() != null) {
+      m.setToolCalls(com.llmate.provider.OpenAiChatSupport.toolCalls(spring.getResult().getOutput()));
+    }
+    return m;
   }
 }

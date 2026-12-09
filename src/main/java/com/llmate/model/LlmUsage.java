@@ -13,6 +13,20 @@ public class LlmUsage {
     private int promptTokens;
     private int completionTokens;
     private int totalTokens;
+    /** Prompt tokens served from the provider's prompt cache (a subset of {@code promptTokens}). */
+    private int cachedTokens;
+    /** Prompt tokens written to the provider's prompt cache (a subset of {@code promptTokens}). */
+    private int cacheCreationTokens;
+    /** Completion tokens spent on reasoning (a subset of {@code completionTokens}). */
+    private int reasoningTokens;
+
+    public LlmUsage(int promptTokens, int completionTokens, int totalTokens, int cachedTokens, int cacheCreationTokens) {
+        this(promptTokens, completionTokens, totalTokens, cachedTokens, cacheCreationTokens, 0);
+    }
+
+    public LlmUsage(int promptTokens, int completionTokens, int totalTokens) {
+        this(promptTokens, completionTokens, totalTokens, 0, 0);
+    }
 
     public static LlmUsage of(int prompt, int completion) {
         return new LlmUsage(prompt, completion, prompt + completion);

@@ -14,6 +14,8 @@ public enum LlmFailureKind {
     PERMISSION_DENIED,
     NOT_FOUND,
     BAD_REQUEST,
+    /** The target cannot serve a parameter of the request (tools, images, response format, reasoning): a 400 raised by the capability check. */
+    UNSUPPORTED_PARAMS,
     TIMEOUT,
     CONNECTION,
     INTERNAL_SERVER,
@@ -39,7 +41,7 @@ public enum LlmFailureKind {
 
     /** True for kinds that are a specialisation of "bad request" (LiteLLM class chain). */
     public boolean isBadRequestFamily() {
-        return this == BAD_REQUEST || this == CONTEXT_WINDOW_EXCEEDED || this == CONTENT_POLICY;
+        return this == BAD_REQUEST || this == UNSUPPORTED_PARAMS || this == CONTEXT_WINDOW_EXCEEDED || this == CONTENT_POLICY;
     }
 
     /** Name of the per-error retry key in {@code llmate.routing.retry.per-error.*}. */

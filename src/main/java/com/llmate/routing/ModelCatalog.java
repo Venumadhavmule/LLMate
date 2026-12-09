@@ -27,9 +27,63 @@ public final class ModelCatalog {
     private static final Logger log = LoggerFactory.getLogger(ModelCatalog.class);
     private static final ObjectMapper JSON = new ObjectMapper();
 
-    /** {@code inCost} / {@code outCost}: USD per million tokens, null when unknown. */
+    /** {@code inCost} / {@code outCost} / cache prices: USD per million tokens, null when unknown. */
     public record Info(Integer maxInputTokens, Double inCost, Double outCost, String mode,
-                       boolean vision, boolean tools, boolean json) {
+                       boolean vision, boolean tools, boolean json, Double cacheReadCost, Double cacheWriteCost,
+                       Integer tierTokens, Double inCostAbove, Double outCostAbove,
+                       Double cacheReadCostAbove, Double cacheWriteCostAbove,
+                       Double imageCost, Double charCost, java.util.Map<String, Double> imageCostBySize,
+                       Boolean reasoning, Double secondCost) {
+
+        /** Without the per-second price. */
+        public Info(Integer maxInputTokens, Double inCost, Double outCost, String mode,
+                    boolean vision, boolean tools, boolean json, Double cacheReadCost, Double cacheWriteCost,
+                    Integer tierTokens, Double inCostAbove, Double outCostAbove,
+                    Double cacheReadCostAbove, Double cacheWriteCostAbove, Double imageCost, Double charCost,
+                    java.util.Map<String, Double> imageCostBySize, Boolean reasoning) {
+            this(maxInputTokens, inCost, outCost, mode, vision, tools, json, cacheReadCost, cacheWriteCost, tierTokens,
+                    inCostAbove, outCostAbove, cacheReadCostAbove, cacheWriteCostAbove, imageCost, charCost,
+                    imageCostBySize, reasoning, null);
+        }
+
+        /** Without the reasoning flag (unknown: allowed). */
+        public Info(Integer maxInputTokens, Double inCost, Double outCost, String mode,
+                    boolean vision, boolean tools, boolean json, Double cacheReadCost, Double cacheWriteCost,
+                    Integer tierTokens, Double inCostAbove, Double outCostAbove,
+                    Double cacheReadCostAbove, Double cacheWriteCostAbove, Double imageCost, Double charCost,
+                    java.util.Map<String, Double> imageCostBySize) {
+            this(maxInputTokens, inCost, outCost, mode, vision, tools, json, cacheReadCost, cacheWriteCost, tierTokens,
+                    inCostAbove, outCostAbove, cacheReadCostAbove, cacheWriteCostAbove, imageCost, charCost,
+                    imageCostBySize, null);
+        }
+
+        public Info(Integer maxInputTokens, Double inCost, Double outCost, String mode,
+                    boolean vision, boolean tools, boolean json, Double cacheReadCost, Double cacheWriteCost,
+                    Integer tierTokens, Double inCostAbove, Double outCostAbove,
+                    Double cacheReadCostAbove, Double cacheWriteCostAbove, Double imageCost, Double charCost) {
+            this(maxInputTokens, inCost, outCost, mode, vision, tools, json, cacheReadCost, cacheWriteCost, tierTokens,
+                    inCostAbove, outCostAbove, cacheReadCostAbove, cacheWriteCostAbove, imageCost, charCost, null);
+        }
+
+        /** Price of one image: {@code quality/size}, then {@code size}, then the flat price; null when unpriced. */
+        public Double imagePrice(String size, String quality) {
+            if (imageCostBySize != null) {
+                String s = size == null ? null : size.toLowerCase(Locale.ROOT);
+                String q = quality == null ? null : quality.toLowerCase(Locale.ROOT);
+                for (String k : new String[] { q + "/" + s, s }) {
+                    Double v = k == null ? null : imageCostBySize.get(k);
+                    if (v != null) {
+                        return v;
+                    }
+                }
+            }
+            return imageCost;
+        }
+
+        public Info(Integer maxInputTokens, Double inCost, Double outCost, String mode,
+                    boolean vision, boolean tools, boolean json) {
+            this(maxInputTokens, inCost, outCost, mode, vision, tools, json, null, null, null, null, null, null, null, null, null);
+        }
 
         /** Plain average of input and output price, null when neither is known. */
         public Double blendedCost() {
@@ -104,13 +158,43 @@ public final class ModelCatalog {
                     : n.path("input_cost_per_token").isNumber() ? Double.valueOf(n.get("input_cost_per_token").asDouble() * 1e6) : null;
             Double outc = n.hasNonNull("outCost") ? Double.valueOf(n.get("outCost").asDouble())
                     : n.path("output_cost_per_token").isNumber() ? Double.valueOf(n.get("output_cost_per_token").asDouble() * 1e6) : null;
+            Double cr = price(n, "cacheReadCost", "cache_read_input_token_cost");
+            Double cw = price(n, "cacheWriteCost", "cache_creation_input_token_cost");
             String mode = n.path("mode").asText("chat");
             boolean vision = n.path("vision").asBoolean(n.path("supports_vision").asBoolean(false));
             boolean tools = n.path("tools").asBoolean(n.path("supports_function_calling").asBoolean(false));
             boolean json = n.path("json").asBoolean(n.path("supports_response_schema").asBoolean(false));
-            out.put(e.getKey().toLowerCase(Locale.ROOT), new Info(window, in, outc, mode, vision, tools, json));
+            out.put(e.getKey().toLowerCase(Locale.ROOT), new Info(window, in, outc, mode, vision, tools, json, cr, cw,
+                    n.path("tierTokens").isInt() ? Integer.valueOf(n.get("tierTokens").asInt()) : null,
+                    price(n, "inCostAbove", null), price(n, "outCostAbove", null),
+                    price(n, "cacheReadCostAbove", null), price(n, "cacheWriteCostAbove", null),
+                    n.hasNonNull("imageCost") ? Double.valueOf(n.get("imageCost").asDouble())
+                            : n.path("output_cost_per_image").isNumber() ? Double.valueOf(n.get("output_cost_per_image").asDouble()) : null,
+                    price(n, "charCost", "input_cost_per_character"), sizePrices(n.get("imageCostBySize")),
+                    n.hasNonNull("reasoning") ? Boolean.valueOf(n.get("reasoning").asBoolean())
+                            : n.hasNonNull("supports_reasoning") ? Boolean.valueOf(n.get("supports_reasoning").asBoolean()) : null,
+                    n.hasNonNull("secondCost") ? Double.valueOf(n.get("secondCost").asDouble())
+                            : n.path("input_cost_per_second").isNumber() ? Double.valueOf(n.get("input_cost_per_second").asDouble()) : null));
         }
         return out;
+    }
+
+    private static java.util.Map<String, Double> sizePrices(JsonNode n) {
+        if (n == null || !n.isObject()) {
+            return null;
+        }
+        java.util.Map<String, Double> m = new java.util.HashMap<>();
+        n.fields().forEachRemaining(f -> {
+            if (f.getValue().isNumber()) {
+                m.put(f.getKey().toLowerCase(Locale.ROOT), f.getValue().asDouble());
+            }
+        });
+        return m.isEmpty() ? null : m;
+    }
+
+    private static Double price(JsonNode n, String compact, String litellm) {
+        return n.hasNonNull(compact) ? Double.valueOf(n.get(compact).asDouble())
+                : litellm != null && n.path(litellm).isNumber() ? Double.valueOf(n.get(litellm).asDouble() * 1e6) : null;
     }
 
     /** {@code provider/model}, then {@code model}, then the model without a leading {@code x/} prefix. */

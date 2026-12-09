@@ -29,6 +29,10 @@ public final class RouterTestSupportAccess {
         return new Fixture(rig.gateway, rig.registry, rig.props, rig.router, a);
     }
 
+    public static Fixture streaming(String id, String... deltas) {
+        return of(new RouterTestSupport.FakeAdapter(id).thenStream(() -> RouterTestSupport.tokens(id, deltas)));
+    }
+
     public static Fixture failing(String id, LlmException e) {
         return of(new RouterTestSupport.FakeAdapter(id).thenFail(e));
     }

@@ -109,6 +109,11 @@ public class LlmRouter {
     }
 
     private ProviderResolution resolveUnfiltered(LlmChatRequest request) {
+        return deployments.withRequestSize(ContextWindowCheck.estimateTokens(request),
+                request.getMaxTokens() == null ? 0 : request.getMaxTokens(), () -> resolveSized(request));
+    }
+
+    private ProviderResolution resolveSized(LlmChatRequest request) {
         SelectionStrategy override = requestStrategy(request);
         Set<String> tags = effectiveTags(request);
         Map<String, Double> weights = requestWeights(request);
@@ -488,6 +493,24 @@ public class LlmRouter {
         return Optional.empty();
     }
 
+    /** Status of every deployment of the group {@code r} was picked in, at this moment; empty for a plain target. */
+    public List<Map<String, String>> candidatesOf(LlmChatRequest request, ProviderResolution r) {
+        if (r.group() == null) {
+            return List.of();
+        }
+        return deployments.candidates(r.group(), coolingDown, requestStrategy(request), effectiveTags(request)).stream()
+                .map(c -> Map.of("key", c.key(), "status", c.status())).toList();
+    }
+
+    /** Name of the strategy that picks in the group of {@code r} (request override first); null for a plain target. */
+    public String strategyNameOf(LlmChatRequest request, ProviderResolution r) {
+        if (r.group() == null) {
+            return null;
+        }
+        SelectionStrategy o = requestStrategy(request);
+        return (o != null ? o : deployments.strategyOf(r.group())).toString();
+    }
+
     /** Dry run: what the router would do for this request, without calling any provider. */
     public Map<String, Object> explain(LlmChatRequest request) {
         Map<String, Object> out = new LinkedHashMap<>();
@@ -497,6 +520,11 @@ public class LlmRouter {
         try {
             ProviderResolution r = resolve(request);
             out.put("resolved", r.describe());
+            if (r.group() != null) {
+                out.put("candidates", deployments.candidates(r.group(), coolingDown, requestStrategy(request),
+                        effectiveTags(request)).stream()
+                        .map(c -> Map.of("key", c.key(), "status", c.status())).toList());
+            }
             List<String> keys = lookupKeys(request, r);
             out.put("lookupKeys", keys);
             Map<String, Object> chains = new LinkedHashMap<>();

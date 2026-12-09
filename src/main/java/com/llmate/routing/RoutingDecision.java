@@ -22,17 +22,34 @@ public record RoutingDecision(
         String served,
         int fallbackDepth,
         int retries,
-        LlmFailureKind error
+        LlmFailureKind error,
+        Double cost,
+        List<java.util.Map<String, String>> candidates
 ) {
+    /** With cost, no candidates. */
+    public RoutingDecision(String operation, String requested, List<String> keys, String primary, List<String> attempted,
+                           String served, int fallbackDepth, int retries, LlmFailureKind error, Double cost) {
+        this(operation, requested, keys, primary, attempted, served, fallbackDepth, retries, error, cost, null);
+    }
+
+    /** Without cost (unpriced or not known). */
+    public RoutingDecision(String operation, String requested, List<String> keys, String primary, List<String> attempted,
+                           String served, int fallbackDepth, int retries, LlmFailureKind error) {
+        this(operation, requested, keys, primary, attempted, served, fallbackDepth, retries, error, null, null);
+    }
+
+
     public RoutingDecision {
         keys = keys == null ? List.of() : List.copyOf(keys);
         attempted = attempted == null ? List.of() : List.copyOf(attempted);
+        candidates = candidates == null ? List.of() : List.copyOf(candidates);
     }
 
     /** One-line form used by the DEBUG log. */
     public String toLogLine() {
         return "LLMate decision: op=" + operation + " requested='" + requested + "' keys=" + keys
                 + " primary=" + primary + " attempted=" + attempted + " served=" + served
-                + " fallbackDepth=" + fallbackDepth + " retries=" + retries + " error=" + error;
+                + " fallbackDepth=" + fallbackDepth + " retries=" + retries + " error=" + error + (cost == null ? "" : " cost=" + cost)
+                + (candidates.isEmpty() ? "" : " candidates=" + candidates);
     }
 }

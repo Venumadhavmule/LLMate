@@ -54,10 +54,21 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
 
   /** One deployment of a model group: own key / base URL (chat and streaming only). */
   public MistralProviderAdapter(com.llmate.routing.Deployment d) {
+    this(d, null);
+  }
+
+  /** {@code httpTimeout} (nullable) is the hard timeout of the blocking and the streaming HTTP clients. */
+  public MistralProviderAdapter(com.llmate.routing.Deployment d, java.time.Duration httpTimeout) {
     this.id = d.id();
-    org.springframework.ai.mistralai.api.MistralAiApi api = org.springframework.ai.mistralai.api.MistralAiApi
-        .builder().baseUrl(d.baseUrl()).apiKey(d.apiKey()).build();
+    var ab = org.springframework.ai.mistralai.api.MistralAiApi.builder().baseUrl(d.baseUrl()).apiKey(d.apiKey());
+    if (httpTimeout != null) {
+      ab.restClientBuilder(com.llmate.provider.HttpTimeouts.restClient(httpTimeout))
+          .webClientBuilder(com.llmate.provider.HttpTimeouts.webClient(httpTimeout));
+    }
+    org.springframework.ai.mistralai.api.MistralAiApi api = ab.build();
     this.chatModel = MistralAiChatModel.builder().mistralAiApi(api)
+        // The router owns retries: no retry underneath it.
+        .retryTemplate(new org.springframework.core.retry.RetryTemplate(org.springframework.core.retry.RetryPolicy.withMaxRetries(0)))
         .options(MistralAiChatOptions.builder().model(d.model()).build())
         .build();
     log.info("LLMate >> Mistral AI deployment {} ready -> {}", id, d.baseUrl());
@@ -74,6 +85,11 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
     @Override
     public LlmProviderAdapter create(com.llmate.routing.Deployment deployment) {
       return new MistralProviderAdapter(deployment);
+    }
+
+    @Override
+    public LlmProviderAdapter create(com.llmate.routing.Deployment deployment, java.time.Duration httpTimeout) {
+      return new MistralProviderAdapter(deployment, httpTimeout);
     }
   }
 
@@ -133,7 +149,7 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
               delta = "";
             if (chunk.getResult().getMetadata() != null) {
               String reason = chunk.getResult().getMetadata().getFinishReason();
-              done = "stop".equalsIgnoreCase(reason);
+              done = "stop".equalsIgnoreCase(reason) || "tool_calls".equalsIgnoreCase(reason) || "tool_use".equalsIgnoreCase(reason);
             }
           }
           return LlmStreamChunk.builder()
@@ -143,26 +159,36 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
                   .deltaContent(delta)
                   .finished(done)
                   .usage(com.llmate.provider.StreamUsage.of(chunk))
+                  .toolCalls(chunk.getResult() == null ? null
+                          : com.llmate.provider.OpenAiChatSupport.toolCalls(chunk.getResult().getOutput()))
                   .build();
         })
         .onErrorMap(this::mapException);
   }
 
   private Prompt buildPrompt(LlmChatRequest req) {
-    List<Message> msgs = new ArrayList<>();
-    for (LlmMessage m : req.getMessages()) {
-      msgs.add(switch (m.getRole()) {
-        case SYSTEM -> new SystemMessage(m.getContent());
-        case ASSISTANT -> new AssistantMessage(m.getContent());
-        default -> new UserMessage(m.getContent());
-      });
-    }
+    List<Message> msgs = com.llmate.provider.OpenAiChatSupport.messages(req);
     MistralAiChatOptions.Builder opts = MistralAiChatOptions.builder()
         .model(req.getModel());
     if (req.getTemperature() != null)
       opts.temperature(req.getTemperature());
     if (req.getMaxTokens() != null)
       opts.maxTokens(req.getMaxTokens());
+    if (req.getTopP() != null)
+      opts.topP(req.getTopP());
+    if (req.getStop() != null && !req.getStop().isEmpty())
+      opts.stop(req.getStop());
+    if (req.getSeed() != null)
+      opts.randomSeed(req.getSeed());
+    var callbacks = com.llmate.provider.OpenAiChatSupport.callbacks(req);
+    opts.toolCallbacks(callbacks);
+    String choice = callbacks.isEmpty() ? null : com.llmate.provider.OpenAiChatSupport.toolChoiceKind(req.getToolChoice());
+    if (choice != null) {
+      // Mistral knows auto / any / none: "required" and a named function both mean "some tool"
+      opts.toolChoice(choice.equals("auto") ? org.springframework.ai.mistralai.api.MistralAiApi.ChatCompletionRequest.ToolChoice.AUTO
+          : choice.equals("none") ? org.springframework.ai.mistralai.api.MistralAiApi.ChatCompletionRequest.ToolChoice.NONE
+          : org.springframework.ai.mistralai.api.MistralAiApi.ChatCompletionRequest.ToolChoice.ANY);
+    }
     return new Prompt(msgs, opts.build());
   }
 
@@ -180,10 +206,10 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
       var u = spring.getMetadata().getUsage();
       int p = u.getPromptTokens() != null ? u.getPromptTokens().intValue() : 0;
       int c = u.getCompletionTokens() != null ? u.getCompletionTokens().intValue() : 0;
-      usage = LlmUsage.of(p, c);
+      usage = com.llmate.provider.UsageDetails.apply(LlmUsage.of(p, c), u);
     }
     return new LlmChatResponse(UUID.randomUUID().toString(), providerId(), req.getModel(),
-        List.of(new LlmChoice(0, LlmMessage.assistant(content), finishReason)),
+        List.of(new LlmChoice(0, com.llmate.provider.OpenAiChatSupport.assistant(spring, content), finishReason)),
         usage, Instant.now());
   }
 

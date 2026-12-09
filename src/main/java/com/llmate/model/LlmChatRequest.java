@@ -21,6 +21,29 @@ public class LlmChatRequest {
     private Integer maxTokens = 4096;
     private Map<String, Object> providerOptions = Map.of();
     private String tenantId;
+    /** Optional sampling / identity parameters; null = provider default. */
+    private Double topP;
+    private List<String> stop;
+    private Integer seed;
+    private String user;
+    /** {@code json_object} or {@code json_schema} (null = text) and, for the latter, the JSON schema; {@code low|medium|high}. */
+    private String responseFormat;
+    private String responseSchema;
+    private String reasoningEffort;
+    /** OpenAI-format tool definitions ({@code {type:function, function:{name, description, parameters}}}) and tool_choice. */
+    private List<Map<String, Object>> tools;
+    private Object toolChoice;
+
+    public LlmChatRequest(String provider, String model, List<LlmMessage> messages, Double temperature,
+                          Integer maxTokens, Map<String, Object> providerOptions, String tenantId) {
+        this.provider = provider;
+        this.model = model;
+        this.messages = messages;
+        this.temperature = temperature;
+        this.maxTokens = maxTokens;
+        this.providerOptions = providerOptions;
+        this.tenantId = tenantId;
+    }
 
     public LlmChatRequest withProviderAndModel(String resolvedProvider, String resolvedModel) {
         LlmChatRequest copy = new LlmChatRequest();
@@ -31,6 +54,15 @@ public class LlmChatRequest {
         copy.setMaxTokens(this.maxTokens);
         copy.setProviderOptions(this.providerOptions != null ? Map.copyOf(this.providerOptions) : Map.of());
         copy.setTenantId(this.tenantId);
+        copy.setTopP(this.topP);
+        copy.setStop(this.stop == null ? null : List.copyOf(this.stop));
+        copy.setSeed(this.seed);
+        copy.setUser(this.user);
+        copy.setResponseFormat(this.responseFormat);
+        copy.setResponseSchema(this.responseSchema);
+        copy.setReasoningEffort(this.reasoningEffort);
+        copy.setTools(this.tools);
+        copy.setToolChoice(this.toolChoice);
         return copy;
     }
 
@@ -46,6 +78,60 @@ public class LlmChatRequest {
         private Integer maxTokens = 4096;
         private Map<String, Object> providerOptions = Map.of();
         private String tenantId;
+        private Double topP;
+        private List<String> stop;
+        private Integer seed;
+        private String user;
+        private String responseFormat;
+        private String responseSchema;
+        private String reasoningEffort;
+        private List<Map<String, Object>> tools;
+        private Object toolChoice;
+
+        public Builder tools(List<Map<String, Object>> v) {
+            this.tools = v;
+            return this;
+        }
+
+        public Builder toolChoice(Object v) {
+            this.toolChoice = v;
+            return this;
+        }
+
+        public Builder responseFormat(String v) {
+            this.responseFormat = v;
+            return this;
+        }
+
+        public Builder responseSchema(String v) {
+            this.responseSchema = v;
+            return this;
+        }
+
+        public Builder reasoningEffort(String v) {
+            this.reasoningEffort = v;
+            return this;
+        }
+
+        public Builder topP(Double v) {
+            this.topP = v;
+            return this;
+        }
+
+        public Builder stop(List<String> v) {
+            this.stop = v;
+            return this;
+        }
+
+        public Builder seed(Integer v) {
+            this.seed = v;
+            return this;
+        }
+
+        public Builder user(String v) {
+            this.user = v;
+            return this;
+        }
 
         public Builder provider(String v) {
             this.provider = v;
@@ -104,7 +190,8 @@ public class LlmChatRequest {
                 throw new IllegalStateException("LlmChatRequest must have at least one message");
             }
             return new LlmChatRequest(provider, model, new ArrayList<>(messages),
-                    temperature, maxTokens, Map.copyOf(providerOptions), tenantId);
+                    temperature, maxTokens, Map.copyOf(providerOptions), tenantId, topP,
+                    stop == null ? null : List.copyOf(stop), seed, user, responseFormat, responseSchema, reasoningEffort, tools, toolChoice);
         }
     }
 }

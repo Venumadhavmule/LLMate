@@ -35,6 +35,7 @@ public final class FallbackChains {
     private final Map<String, List<String>> contentPolicy;
     private final int maxFallbacks;
     private final boolean fallbackOnBadRequest;
+    private final boolean fallbackOnUnsupportedParams;
 
     public FallbackChains(LlmateProperties props) {
         LlmateProperties.RoutingConfig r = props.getRouting();
@@ -50,6 +51,7 @@ public final class FallbackChains {
         this.contentPolicy = normalize(r.getContentPolicyFallbacks());
         this.maxFallbacks = Math.max(0, r.getMaxFallbacks());
         this.fallbackOnBadRequest = r.isFallbackOnBadRequest();
+        this.fallbackOnUnsupportedParams = r.isFallbackOnUnsupportedParams();
     }
 
     private static Map<String, List<String>> normalize(Map<String, List<String>> in) {
@@ -94,7 +96,8 @@ public final class FallbackChains {
 
     /** Targets to try after a failure of {@code kind}, in order, truncated to {@code max-fallbacks}. */
     public List<String> chainFor(LlmFailureKind kind, List<String> lookupKeys) {
-        if (kind == LlmFailureKind.BAD_REQUEST && !fallbackOnBadRequest) {
+        if ((kind == LlmFailureKind.BAD_REQUEST && !fallbackOnBadRequest)
+                || (kind == LlmFailureKind.UNSUPPORTED_PARAMS && !fallbackOnUnsupportedParams)) {
             return List.of();
         }
         List<String> chain = switch (kind) {

@@ -88,6 +88,15 @@ public class LlmController {
             if (host != null) {
                 b.header("x-llmate-api-base", host);
             }
+            long[] left = gateway.router().deployments().remaining(d);
+            if (left[0] >= 0) {
+                b.header("x-ratelimit-limit-requests", String.valueOf(d.rpm()))
+                        .header("x-ratelimit-remaining-requests", String.valueOf(left[0]));
+            }
+            if (left[1] >= 0) {
+                b.header("x-ratelimit-limit-tokens", String.valueOf(d.tpm()))
+                        .header("x-ratelimit-remaining-tokens", String.valueOf(left[1]));
+            }
         });
         return b;
     }
@@ -97,6 +106,8 @@ public class LlmController {
             com.llmate.model.LlmUsage usage) {
         double in = 0;
         double out = 0;
+        double cacheRead = 0;
+        double cacheWrite = 0;
         if (!"cache".equals(servedBy)) {
             var c = gateway.costOfServed(servedBy, usage);
             if (c == null) {
@@ -104,10 +115,17 @@ public class LlmController {
             }
             in = c.input();
             out = c.output();
+            cacheRead = c.cacheRead();
+            cacheWrite = c.cacheWrite();
         }
-        return b.header("x-llmate-response-cost", fmtCost(in + out))
+        b.header("x-llmate-response-cost", fmtCost(in + out + cacheRead + cacheWrite))
                 .header("x-llmate-response-cost-input", fmtCost(in))
                 .header("x-llmate-response-cost-output", fmtCost(out));
+        if (cacheRead > 0 || cacheWrite > 0) {
+            b.header("x-llmate-response-cost-cache-read", fmtCost(cacheRead))
+                    .header("x-llmate-response-cost-cache-write", fmtCost(cacheWrite));
+        }
+        return b;
     }
 
     private static String fmtCost(double v) {
@@ -119,6 +137,9 @@ public class LlmController {
         deploymentHeaders(b, r.servedBy());
         if ("cache".equals(r.servedBy())) {
             b.header("x-llmate-cache-hit", "true");
+        }
+        if (r.cacheKey() != null) {
+            b.header("x-llmate-cache-key", r.cacheKey());
         }
         if (r.servedBy() != null) {
             b.header("x-llmate-served-by", r.servedBy());
@@ -198,6 +219,7 @@ public class LlmController {
                 .provider(body.getProvider())
                 .model(body.getModel())
                 .userMessage("dry-run")
+                .providerOptions(body.getProviderOptions() == null ? Map.of() : body.getProviderOptions())
                 .build();
         return ResponseEntity.ok(router.explain(req));
     }
@@ -224,11 +246,13 @@ public class LlmController {
      * </pre>
      */
     @PostMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public Flux<String> chatStream(@RequestBody ChatRequestDto body) {
+    public ResponseEntity<Flux<String>> chatStream(@RequestBody ChatRequestDto body) {
         log.debug("POST /api/v1/chat/stream  model={}", body.getModel());
-        return gateway.chatStream(toRequest(body))
-                .filter(chunk -> !chunk.isFinished() && !chunk.getDeltaContent().isEmpty())
-                .map(LlmStreamChunk::getDeltaContent);
+        var plan = gateway.chatStreamPlan(toRequest(body));
+        return ResponseEntity.ok().header("x-llmate-primary", plan.primary())
+                .body(plan.flux()
+                        .filter(chunk -> !chunk.isFinished() && !chunk.getDeltaContent().isEmpty())
+                        .map(LlmStreamChunk::getDeltaContent));
     }
 
     // ══════════════════════════════════════════════════════════
@@ -252,10 +276,11 @@ public class LlmController {
      * </pre>
      */
     @PostMapping(value = "/chat/stream/json", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public Flux<org.springframework.http.codec.ServerSentEvent<Map<String, Object>>> chatStreamJson(
+    public ResponseEntity<Flux<org.springframework.http.codec.ServerSentEvent<Map<String, Object>>>> chatStreamJson(
             @RequestBody ChatRequestDto body) {
         log.debug("POST /api/v1/chat/stream/json  model={}", body.getModel());
-        return gateway.chatStream(toRequest(body))
+        var plan = gateway.chatStreamPlan(toRequest(body));
+        return ResponseEntity.ok().header("x-llmate-primary", plan.primary()).body(plan.flux()
                 .map(chunk -> {
                     Map<String, Object> event = new LinkedHashMap<>();
                     event.put("id", chunk.getId());
@@ -263,6 +288,9 @@ public class LlmController {
                     event.put("model", chunk.getModel());
                     event.put("delta", chunk.getDeltaContent());
                     event.put("done", chunk.isFinished());
+                    if (chunk.getToolCalls() != null && !chunk.getToolCalls().isEmpty()) {
+                        event.put("tool_calls", ChatMessageDto.from(new LlmMessage(MessageRole.ASSISTANT, "", chunk.getToolCalls(), null, null)).getToolCalls());
+                    }
                     if (chunk.getProviderOptions() != null) {
                         event.put("providerOptions", chunk.getProviderOptions());
                     }
@@ -270,7 +298,7 @@ public class LlmController {
                             && chunk.getProviderOptions().containsKey("routing");
                     var sse = org.springframework.http.codec.ServerSentEvent.<Map<String, Object>>builder(event);
                     return (routing ? sse.event("llmate-routing") : sse).build();
-                });
+                }));
     }
 
     // ══════════════════════════════════════════════════════════
@@ -374,6 +402,20 @@ public class LlmController {
                 });
                 if (stats.costOf(d.id()) != null) {
                     m.put("costPerMillionTokens", stats.costOf(d.id()));
+                }
+                String priceFrom = stats.priceSource(d);
+                if (priceFrom != null) {
+                    stats.byId(d.id()).flatMap(stats::price).ifPresent(pr -> {
+                        m.put("inputCostPerMillion", pr[0]);
+                        m.put("outputCostPerMillion", pr[1]);
+                        if (pr.length > 2 && !Double.isNaN(pr[2])) {
+                            m.put("cacheReadCostPerMillion", pr[2]);
+                        }
+                        if (pr.length > 3 && !Double.isNaN(pr[3])) {
+                            m.put("cacheWriteCostPerMillion", pr[3]);
+                        }
+                    });
+                    m.put("priceFrom", priceFrom);
                 }
                 if (!d.tags().isEmpty()) {
                     m.put("tags", new java.util.TreeSet<>(d.tags()));
@@ -511,7 +553,12 @@ public class LlmController {
                 .map(img -> new ImageResponseDto.ImageData(img.getUrl(), img.getB64Json(), img.getRevisedPrompt()))
                 .toList();
 
-        return routed(ResponseEntity.ok(), meta).body(new ImageResponseDto(
+        Double imgCost = gateway.imageCostOfServed(meta.servedBy(), data.size(), request.getSize(), request.getQuality());
+        var imgOk = routed(ResponseEntity.ok(), meta);
+        if (imgCost != null) {
+            imgOk.header("x-llmate-response-cost", fmtCost(imgCost));
+        }
+        return imgOk.body(new ImageResponseDto(
                 response.getProvider(), response.getModel(), data,
                 response.getCreatedAt() != null ? response.getCreatedAt().toEpochMilli()
                         : System.currentTimeMillis()));
@@ -549,7 +596,12 @@ public class LlmController {
             default -> "audio/mpeg";
         };
 
-        return routed(ResponseEntity.ok(), meta)
+        var ttsOk = routed(ResponseEntity.ok(), meta);
+        Double ttsCost = gateway.characterCostOfServed(meta.servedBy(), body.getInput().length());
+        if (ttsCost != null) {
+            ttsOk.header("x-llmate-response-cost", fmtCost(ttsCost));
+        }
+        return ttsOk
                 .contentType(MediaType.parseMediaType(mediaType))
                 .body(response.getAudio());
     }
@@ -695,7 +747,29 @@ public class LlmController {
         body.setProviderOptions(opts);
     }
 
+    /** Folds the typed {@code tags}, {@code sessionId} and {@code priority} fields into {@code providerOptions}; explicit providerOptions win. */
+    static void applyTypedRoutingFields(ChatRequestDto body) {
+        if (body.getTags() == null && body.getSessionId() == null && body.getPriority() == null) {
+            return;
+        }
+        Map<String, Object> opts = new LinkedHashMap<>();
+        if (body.getTags() != null) {
+            opts.put("tags", body.getTags());
+        }
+        if (body.getSessionId() != null) {
+            opts.put("session_id", body.getSessionId());
+        }
+        if (body.getPriority() != null) {
+            opts.put("priority", body.getPriority());
+        }
+        if (body.getProviderOptions() != null) {
+            opts.putAll(body.getProviderOptions());
+        }
+        body.setProviderOptions(opts);
+    }
+
     private LlmChatRequest toRequest(ChatRequestDto body) {
+        applyTypedRoutingFields(body);
         if (body.getIncludeRouting() != null) {
             Map<String, Object> opts = new LinkedHashMap<>();
             if (body.getProviderOptions() != null) {
@@ -719,6 +793,15 @@ public class LlmController {
                 .temperature(body.getTemperature() != null ? body.getTemperature() : 0.7)
                 .maxTokens(body.getMaxTokens() != null ? body.getMaxTokens() : 4096)
                 .tenantId(body.getTenantId())
+                .topP(body.getTopP())
+                .stop(body.getStop())
+                .seed(body.getSeed())
+                .user(body.getUser())
+                .responseFormat(body.getResponseFormat())
+                .responseSchema(body.getResponseSchema())
+                .reasoningEffort(body.getReasoningEffort())
+                .tools(body.getTools())
+                .toolChoice(body.getToolChoice())
                 .providerOptions(body.getProviderOptions() != null ? body.getProviderOptions() : Map.of())
                 .build();
     }

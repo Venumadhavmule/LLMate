@@ -75,6 +75,54 @@ class CooldownsTest {
     }
 
     @Test
+    void costCounterSumsPricedCallsPerModel() {
+        var reg = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        var beans = new org.springframework.beans.factory.support.StaticListableBeanFactory(java.util.Map.of("r", reg));
+        RoutingMetrics m = new RoutingMetrics(beans.getBeanProvider(io.micrometer.core.instrument.MeterRegistry.class));
+        m.cost("openai", "gpt", 0.5);
+        m.cost("openai", "gpt", 0.25);
+        m.cost("openai", "gpt", 0);
+        assertThat(reg.get("llmate.cost.total").tag("model", "gpt").counter().count()).isEqualTo(0.75);
+        m.cache(true, "fast");
+        m.cache(false);
+        assertThat(reg.get("llmate.cache.hits").tag("group", "fast").counter().count()).isEqualTo(1.0);
+        assertThat(reg.get("llmate.cache.misses").counter().count()).isEqualTo(1.0);
+    }
+
+    @Test
+    void cooldownGaugesFollowTheCooldownState() {
+        var reg = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        var beans = new org.springframework.beans.factory.support.StaticListableBeanFactory(java.util.Map.of("r", reg));
+        var props = new com.llmate.config.LlmateProperties();
+        props.getRouting().getCooldown().setEnabled(true);
+        var e = new com.llmate.config.LlmateProperties.ModelEntry();
+        e.setName("g");
+        e.setModel("m");
+        e.setBaseUrl("http://x");
+        e.setRpm(5);
+        props.setModelList(new java.util.ArrayList<>(java.util.List.of(e)));
+        var dr = new DeploymentRegistry(props, new com.llmate.provider.ProviderRegistry(java.util.List.of()),
+                java.util.List.of(new com.llmate.provider.ProviderClientFactory() {
+                    public String providerType() { return "openai-compatible"; }
+                    public com.llmate.provider.LlmProviderAdapter create(Deployment d) {
+                        return new RouterTestSupport.FakeAdapter(d.id());
+                    }
+                }), () -> 0.0);
+        var cd = new Cooldowns(props);
+        new RoutingMetrics(beans.getBeanProvider(io.micrometer.core.instrument.MeterRegistry.class))
+                .bindCooldownGauges(cd, dr);
+        assertThat(reg.get("llmate.router.deployment.state").tag("target", "g-1/m").gauge().value()).isEqualTo(1.0);
+        assertThat(reg.get("llmate.router.cooldowns.active").gauge().value()).isEqualTo(0.0);
+        assertThat(reg.get("llmate.router.deployment.remaining.requests").tag("target", "g-1/m").gauge().value()).isEqualTo(5.0);
+        dr.stats().begin("g-1/m");
+        assertThat(reg.get("llmate.router.deployment.remaining.requests").tag("target", "g-1/m").gauge().value()).isEqualTo(4.0);
+        assertThat(reg.find("llmate.router.deployment.remaining.tokens").gauge()).isNull(); // no tpm cap
+        cd.onFailure("g-1/m", err(429, LlmFailureKind.RATE_LIMIT));
+        assertThat(reg.get("llmate.router.deployment.state").tag("target", "g-1/m").gauge().value()).isEqualTo(0.0);
+        assertThat(reg.get("llmate.router.cooldowns.active").gauge().value()).isEqualTo(1.0);
+    }
+
+    @Test
     void cooledPlainPrimaryIsSkippedForItsFallbackChain() {
         FakeAdapter openai = new FakeAdapter("openai").thenOk("x");
         FakeAdapter anthropic = new FakeAdapter("anthropic").thenOk("y");
@@ -166,6 +214,21 @@ class CooldownsTest {
         r.gateway.cooldowns().onFailure("openai/m", err(429, LlmFailureKind.RATE_LIMIT));
         assertThat(r.gateway.chat(request("openai", "m")).getServedBy()).isEqualTo("mistral/d");
         assertThat(openai.calls).hasSize(1);
+    }
+
+    @Test
+    void aCooledPrimaryIsSkippedOnStreamsToo() {
+        FakeAdapter openai = new FakeAdapter("openai").thenStream(() -> tokens("openai", "no"));
+        FakeAdapter mistral = new FakeAdapter("mistral").thenStream(() -> tokens("mistral", "yes"));
+        Rig r = new Rig().configure(p -> {
+            p.getRouting().getCooldown().setEnabled(true);
+            p.getRouting().getFallbackChains().put("*", List.of("mistral/d"));
+        }).build(openai, mistral);
+        r.gateway.cooldowns().onFailure("openai/m", err(429, LlmFailureKind.RATE_LIMIT));
+        var chunks = r.gateway.chatStream(request("openai", "m")).collectList().block();
+        assertThat(openai.calls).isEmpty();
+        assertThat(mistral.calls).hasSize(1);
+        assertThat(chunks).anyMatch(c -> "yes".equals(c.getDeltaContent()));
     }
 
     @Test
@@ -292,5 +355,22 @@ class CooldownsTest {
         assertThat(c.isCoolingDown("k")).isTrue();
         assertThat(c.activeFor("OpenAI")).isEmpty();
         assertThat(c.activeFor("k")).isEmpty();
+    }
+
+    @Test
+    void unhealthyMarkIsIgnoredOnceTheResultIsStale() {
+        FakeAdapter openai = new FakeAdapter("openai").thenOk("x");
+        FakeAdapter ollama = new FakeAdapter("ollama").thenOk("y");
+        Rig r = new Rig().configure(p -> p.getRouting().getHealthCheck().setEnabled(true)).build(openai, ollama);
+        AtomicLong now = new AtomicLong(1000);
+        r.gateway.cooldowns().setClock(now::get);
+        HealthChecker hc = new HealthChecker(r.registry, r.gateway.cooldowns(), r.props);
+        ollama.available = false;
+        hc.runOnce();
+        assertThat(r.gateway.cooldowns().isCoolingDown("ollama/llama3.2")).isTrue();
+        now.addAndGet(hc.staleAfter().toMillis() - 1);
+        assertThat(r.gateway.cooldowns().isCoolingDown("ollama/llama3.2")).isTrue();
+        now.addAndGet(2);
+        assertThat(r.gateway.cooldowns().isCoolingDown("ollama/llama3.2")).isFalse();
     }
 }

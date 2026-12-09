@@ -9,7 +9,9 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -35,6 +37,17 @@ class LlmControllerRoutingTest {
                 .andExpect(header().string("x-llmate-fallback-depth", "0"))
                 .andExpect(header().string("x-llmate-retries", "0"))
                 .andExpect(header().string("x-llmate-attempted", "a/m"));
+    }
+
+    @Test
+    void streamEndpointsCarryThePrimaryTargetHeader() throws Exception {
+        var f = RouterTestSupportAccess.streaming("a", "he", "llo");
+        for (String path : new String[] {"/api/v1/chat/stream", "/api/v1/chat/stream/json"}) {
+            var res = mvc(f).perform(post(path).contentType(MediaType.APPLICATION_JSON).content(CHAT))
+                    .andExpect(request().asyncStarted()).andReturn();
+            mvc(f).perform(asyncDispatch(res)).andExpect(status().isOk())
+                    .andExpect(header().string("x-llmate-primary", "a/m"));
+        }
     }
 
     @Test

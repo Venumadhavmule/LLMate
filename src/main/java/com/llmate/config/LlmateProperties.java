@@ -129,18 +129,43 @@ public class LlmateProperties {
         public void setSupportedEndpoints(java.util.Set<String> v) { this.supportedEndpoints = v; }
         /** {@code false}: never probe this deployment in the background health check (LiteLLM {@code health_check: false}). */
         private Boolean healthCheck;
+        /** Drop the request parameters this deployment does not support instead of failing (LiteLLM {@code drop_params}); unset = the router default. */
+        private Boolean dropParams;
+        public Boolean getDropParams() { return dropParams; }
+        public void setDropParams(Boolean v) { this.dropParams = v; }
         public Boolean getHealthCheck() { return healthCheck; }
         public void setHealthCheck(Boolean v) { this.healthCheck = v; }
+        /** Capability overrides of the catalogue flags (LiteLLM {@code model_info.supports_vision / supports_function_calling / supports_response_schema}). */
+        private Boolean supportsVision;
+        private Boolean supportsTools;
+        private Boolean supportsJson;
+        public Boolean getSupportsVision() { return supportsVision; }
+        public void setSupportsVision(Boolean v) { this.supportsVision = v; }
+        public Boolean getSupportsTools() { return supportsTools; }
+        public void setSupportsTools(Boolean v) { this.supportsTools = v; }
+        public Boolean getSupportsJson() { return supportsJson; }
+        public void setSupportsJson(Boolean v) { this.supportsJson = v; }
         public Integer getMaxInputTokens() { return maxInputTokens; }
         public void setMaxInputTokens(Integer v) { this.maxInputTokens = v; }
         public String getModelInfoKey() { return modelInfoKey; }
         public void setModelInfoKey(String v) { this.modelInfoKey = v; }
         /** Per-deployment retry budget (LiteLLM {@code litellm_params.num_retries}); request value wins, else this, else the router policy. */
         private Integer numRetries;
+        /** {@code false}: do not send {@code stream_options.include_usage} (providers that reject it); default true. */
+        private Boolean streamUsage;
+        public Boolean getStreamUsage() { return streamUsage; }
+        public void setStreamUsage(Boolean v) { this.streamUsage = v; }
         public Integer getNumRetries() { return numRetries; }
         public void setNumRetries(Integer v) { this.numRetries = v; }
         /** Separate prices per million tokens (LiteLLM {@code input_cost_per_token} x 1e6); win over {@code cost-per-million-tokens} and the catalogue for the response cost. */
         private Double inputCostPerMillion;
+        /** Price per million cached prompt tokens read / written (LiteLLM {@code cache_read_input_token_cost} x 1e6); absent: billed at the input price. */
+        private Double cacheReadCostPerMillion;
+        private Double cacheWriteCostPerMillion;
+        public Double getCacheReadCostPerMillion() { return cacheReadCostPerMillion; }
+        public void setCacheReadCostPerMillion(Double v) { this.cacheReadCostPerMillion = v; }
+        public Double getCacheWriteCostPerMillion() { return cacheWriteCostPerMillion; }
+        public void setCacheWriteCostPerMillion(Double v) { this.cacheWriteCostPerMillion = v; }
         private Double outputCostPerMillion;
         public Double getInputCostPerMillion() { return inputCostPerMillion; }
         public void setInputCostPerMillion(Double v) { this.inputCostPerMillion = v; }
@@ -166,7 +191,14 @@ public class LlmateProperties {
         private java.time.Duration ttl = java.time.Duration.ofMinutes(10);
         private String namespace;
         private int maxEntries = 1000;
+        /** Call types that are cached (LiteLLM {@code supported_call_types}): chat, embeddings, moderation, images, speech. */
+        private java.util.Set<String> supportedCallTypes = new java.util.LinkedHashSet<>(java.util.List.of("chat", "embeddings"));
 
+        public java.util.Set<String> getSupportedCallTypes() { return supportedCallTypes; }
+        public void setSupportedCallTypes(java.util.Set<String> v) { this.supportedCallTypes = v; }
+        public boolean supports(String callType) {
+            return supportedCallTypes != null && supportedCallTypes.stream().anyMatch(t -> t.equalsIgnoreCase(callType));
+        }
         public boolean isEnabled() { return enabled; }
         public void setEnabled(boolean v) { this.enabled = v; }
         public String getMode() { return mode; }
@@ -273,6 +305,10 @@ public class LlmateProperties {
         private int maxFallbacks = 5;
         /** Whether a plain bad request (HTTP 400/413/422) may still fall back to the next target. */
         private boolean fallbackOnBadRequest = true;
+        /** Whether a target that cannot serve a request parameter (capability check) falls back to the next target; independent of {@code fallback-on-bad-request} (LiteLLM {@code fallback_on_unsupported_params}). */
+        private boolean fallbackOnUnsupportedParams = true;
+        public boolean isFallbackOnUnsupportedParams() { return fallbackOnUnsupportedParams; }
+        public void setFallbackOnUnsupportedParams(boolean v) { this.fallbackOnUnsupportedParams = v; }
         /**
          * Streams: continue on the next target even after text was already sent to the client
          * (the partial text is passed to the next target as an assistant prefix).
@@ -289,6 +325,12 @@ public class LlmateProperties {
         private Map<String, Integer> maxInputTokens = new HashMap<>();
         /** The estimate is chars/4, so only a prompt above window x tolerance is rejected. 0 disables the check. */
         private double contextWindowTolerance = 2.0;
+        /** Refuse a target whose catalogue entry lacks a capability the request needs (vision, tools, response schema). Off by default, like LiteLLM's pre-call checks. */
+        private boolean capabilityCheck = false;
+        /** With {@code capability-check}: drop what a target cannot do (images, tools, response format, reasoning effort) instead of refusing (LiteLLM {@code drop_params}). */
+        private boolean dropParams = false;
+        public boolean isDropParams() { return dropParams; }
+        public void setDropParams(boolean v) { this.dropParams = v; }
         /**
          * Model catalog (context windows, prices, capabilities). On by default with the bundled catalog;
          * {@code model-catalog-file} overlays a file in the compact form or LiteLLM's
@@ -460,6 +502,8 @@ public class LlmateProperties {
         public void setMidStreamFallback(boolean v) { this.midStreamFallback = v; }
         public Map<String, Integer> getMaxInputTokens() { return maxInputTokens; }
         public void setMaxInputTokens(Map<String, Integer> v) { this.maxInputTokens = v; }
+        public boolean isCapabilityCheck() { return capabilityCheck; }
+        public void setCapabilityCheck(boolean v) { this.capabilityCheck = v; }
         public double getContextWindowTolerance() { return contextWindowTolerance; }
         public void setContextWindowTolerance(double v) { this.contextWindowTolerance = v; }
         public CooldownConfig getCooldown() { return cooldown; }

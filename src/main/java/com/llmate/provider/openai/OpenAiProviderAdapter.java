@@ -67,23 +67,39 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
     private final java.util.Optional<org.springframework.ai.openai.OpenAiModerationModel> moderationModel;
 
     private final String id;
+    private String probeBaseUrl;
+    private String probeKey;
 
     /** One deployment of a model group: own key / base URL, chat + embeddings (no image / audio / moderation). */
     public OpenAiProviderAdapter(com.llmate.routing.Deployment d) {
+        this(d, null);
+    }
+
+    /** As above; {@code httpTimeout} (nullable) is the hard timeout of the SDK client (closes the connection). */
+    public OpenAiProviderAdapter(com.llmate.routing.Deployment d, java.time.Duration httpTimeout) {
         this.id = d.id();
-        this.chatModel = OpenAiChatModel.builder()
-                .options(OpenAiChatOptions.builder().baseUrl(d.baseUrl()).apiKey(d.apiKey()).maxRetries(0)
-                        .model(d.model()).temperature(0.7).build())
-                .build();
-        this.embeddingModel = OpenAiEmbeddingModel.builder()
-                .options(OpenAiEmbeddingOptions.builder().baseUrl(d.baseUrl()).apiKey(d.apiKey()).maxRetries(0)
-                        .build())
-                .build();
+        this.probeBaseUrl = d.baseUrl();
+        this.probeKey = d.apiKey();
+        var chatOpts = OpenAiChatOptions.builder().baseUrl(d.baseUrl()).apiKey(d.apiKey()).maxRetries(0)
+                .model(d.model()).temperature(0.7);
+        var embOpts = OpenAiEmbeddingOptions.builder().baseUrl(d.baseUrl()).apiKey(d.apiKey()).maxRetries(0);
+        if (httpTimeout != null) {
+            chatOpts.timeout(httpTimeout);
+            embOpts.timeout(httpTimeout);
+        }
+        this.chatModel = OpenAiChatModel.builder().options(chatOpts.build()).build();
+        this.embeddingModel = OpenAiEmbeddingModel.builder().options(embOpts.build()).build();
         this.imageModel = java.util.Optional.empty();
         this.transcriptionModel = java.util.Optional.empty();
         this.speechModel = java.util.Optional.empty();
         this.moderationModel = java.util.Optional.empty();
         log.info("LLMate >> OpenAI deployment {} ready -> {}", id, d.baseUrl());
+    }
+
+    /** Deployment adapters probe {@code GET {base-url}/models}; the global adapter keeps the default (available). */
+    @Override
+    public boolean isAvailable() {
+        return com.llmate.provider.ModelsProbe.isUp(probeBaseUrl, probeKey, java.time.Duration.ofSeconds(5));
     }
 
     /** Factory for provider type {@code openai}. */
@@ -97,6 +113,11 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
         @Override
         public LlmProviderAdapter create(com.llmate.routing.Deployment deployment) {
             return new OpenAiProviderAdapter(deployment);
+        }
+
+        @Override
+        public LlmProviderAdapter create(com.llmate.routing.Deployment deployment, java.time.Duration httpTimeout) {
+            return new OpenAiProviderAdapter(deployment, httpTimeout);
         }
     }
 
@@ -183,7 +204,8 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
                         if (delta == null)
                             delta = "";
                         if (chunk.getResult().getMetadata() != null) {
-                            done = "stop".equalsIgnoreCase(chunk.getResult().getMetadata().getFinishReason());
+                            done = "stop".equalsIgnoreCase(chunk.getResult().getMetadata().getFinishReason())
+                      || "tool_calls".equalsIgnoreCase(chunk.getResult().getMetadata().getFinishReason());
                         }
                     }
                     return LlmStreamChunk.builder()
@@ -193,6 +215,8 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
                             .deltaContent(delta)
                             .finished(done)
                             .usage(com.llmate.provider.StreamUsage.of(chunk))
+                  .toolCalls(chunk.getResult() == null ? null
+                          : com.llmate.provider.OpenAiChatSupport.toolCalls(chunk.getResult().getOutput()))
                             .build();
                 })
                 .onErrorMap(ex -> mapException(providerId(), ex));
@@ -351,20 +375,33 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
     // ── Private Helpers ───────────────────────────────────────
 
     private Prompt buildPrompt(LlmChatRequest req) {
-        List<Message> msgs = new ArrayList<>();
-        for (LlmMessage m : req.getMessages()) {
-            msgs.add(switch (m.getRole()) {
-                case SYSTEM -> new SystemMessage(m.getContent());
-                case ASSISTANT -> new AssistantMessage(m.getContent());
-                default -> new UserMessage(m.getContent());
-            });
-        }
-        OpenAiChatOptions.Builder opts = OpenAiChatOptions.builder().model(req.getModel());
+        List<Message> msgs = com.llmate.provider.OpenAiChatSupport.messages(req);
+    OpenAiChatOptions.Builder opts = OpenAiChatOptions.builder().model(req.getModel());
+        // ask for the usage chunk of a stream (only sent by Spring AI on streaming calls); cost and limits need it
+        opts.streamUsage(!com.llmate.provider.StreamUsage.disabled(req));
         if (req.getTemperature() != null)
             opts.temperature((double) req.getTemperature());
         if (req.getMaxTokens() != null)
             opts.maxTokens(req.getMaxTokens());
-        return new Prompt(msgs, opts.build());
+        if (req.getTopP() != null)
+          opts.topP(req.getTopP());
+        if (req.getStop() != null && !req.getStop().isEmpty())
+          opts.stop(req.getStop());
+        if (req.getSeed() != null)
+          opts.seed(req.getSeed());
+        if (req.getUser() != null)
+          opts.user(req.getUser());
+        if (req.getReasoningEffort() != null)
+          opts.reasoningEffort(req.getReasoningEffort());
+        if ("json_object".equals(req.getResponseFormat()))
+          opts.responseFormat(org.springframework.ai.openai.OpenAiChatModel.ResponseFormat.builder()
+                  .type(org.springframework.ai.openai.OpenAiChatModel.ResponseFormat.Type.JSON_OBJECT).build());
+        else if ("json_schema".equals(req.getResponseFormat()) && req.getResponseSchema() != null)
+          opts.responseFormat(org.springframework.ai.openai.OpenAiChatModel.ResponseFormat.builder()
+                  .type(org.springframework.ai.openai.OpenAiChatModel.ResponseFormat.Type.JSON_SCHEMA)
+                  .jsonSchema(req.getResponseSchema()).build());
+        com.llmate.provider.OpenAiChatSupport.applyTools(opts, req);
+    return new Prompt(msgs, opts.build());
     }
 
     private LlmChatResponse mapResponse(LlmChatRequest req, ChatResponse spring) {
@@ -376,7 +413,7 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
                 content = "";
             if (spring.getResult().getMetadata() != null
                     && spring.getResult().getMetadata().getFinishReason() != null) {
-                finishReason = spring.getResult().getMetadata().getFinishReason();
+                finishReason = spring.getResult().getMetadata().getFinishReason().toLowerCase(java.util.Locale.ROOT);
             }
         }
         LlmUsage usage = LlmUsage.empty();
@@ -384,14 +421,22 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
             var u = spring.getMetadata().getUsage();
             int p = u.getPromptTokens() != null ? u.getPromptTokens().intValue() : 0;
             int c = u.getTotalTokens() != null ? u.getCompletionTokens().intValue() : 0;
-            usage = LlmUsage.of(p, c);
+            usage = com.llmate.provider.UsageDetails.apply(LlmUsage.of(p, c), u);
         }
         return new LlmChatResponse(UUID.randomUUID().toString(), providerId(), req.getModel(),
-                List.of(new LlmChoice(0, LlmMessage.assistant(content), finishReason)),
+                List.of(new LlmChoice(0, assistantMessage(spring, content), finishReason)),
                 usage, Instant.now());
     }
 
     private LlmException mapException(String provider, Throwable ex) {
         return ProviderErrorClassifier.classify(provider, ex);
     }
+
+  private static LlmMessage assistantMessage(ChatResponse spring, String content) {
+    LlmMessage m = LlmMessage.assistant(content);
+    if (spring.getResult() != null) {
+      m.setToolCalls(com.llmate.provider.OpenAiChatSupport.toolCalls(spring.getResult().getOutput()));
+    }
+    return m;
+  }
 }

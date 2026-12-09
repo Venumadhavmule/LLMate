@@ -5,7 +5,7 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
-import java.util.Objects;
+import java.util.List;
 
 @Data
 @Builder
@@ -14,6 +14,24 @@ import java.util.Objects;
 public class LlmMessage {
     private MessageRole role;
     private String content;
+    /** Tool calls requested by an assistant message (null / empty = none). */
+    private List<LlmToolCall> toolCalls;
+    /** For a {@code tool} message: the id of the call it answers. */
+    private String toolCallId;
+    /** Image URLs (http or data:) attached to a user message. */
+    private List<String> images;
+
+    public LlmMessage(MessageRole role, String content) {
+        this(role, content, null, null, null);
+    }
+
+    public boolean hasToolCalls() {
+        return toolCalls != null && !toolCalls.isEmpty();
+    }
+
+    public boolean hasImages() {
+        return images != null && !images.isEmpty();
+    }
 
     public static LlmMessage system(String content) {
         return new LlmMessage(MessageRole.SYSTEM, content);

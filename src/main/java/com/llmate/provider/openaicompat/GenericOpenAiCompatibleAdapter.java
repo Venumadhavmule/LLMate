@@ -16,10 +16,24 @@ import java.util.Set;
 public class GenericOpenAiCompatibleAdapter extends OpenAiCompatibleProviderAdapter {
 
   private final String id;
+  private final String baseUrl;
+  private final String apiKey;
 
   public GenericOpenAiCompatibleAdapter(Deployment d) {
-    super(d.apiKey(), d.baseUrl());
+    this(d, null);
+  }
+
+  public GenericOpenAiCompatibleAdapter(Deployment d, java.time.Duration httpTimeout) {
+    super(d.apiKey(), d.baseUrl(), httpTimeout);
     this.id = d.id();
+    this.baseUrl = d.baseUrl();
+    this.apiKey = d.apiKey();
+  }
+
+  /** Health probe: {@code GET {base-url}/models} (see {@link com.llmate.provider.ModelsProbe}). */
+  @Override
+  public boolean isAvailable() {
+    return com.llmate.provider.ModelsProbe.isUp(baseUrl, apiKey, java.time.Duration.ofSeconds(5));
   }
 
   @Override
@@ -48,6 +62,11 @@ public class GenericOpenAiCompatibleAdapter extends OpenAiCompatibleProviderAdap
     @Override
     public LlmProviderAdapter create(Deployment deployment) {
       return new GenericOpenAiCompatibleAdapter(deployment);
+    }
+
+    @Override
+    public LlmProviderAdapter create(Deployment deployment, java.time.Duration httpTimeout) {
+      return new GenericOpenAiCompatibleAdapter(deployment, httpTimeout);
     }
   }
 }

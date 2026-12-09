@@ -45,6 +45,35 @@ public class RoutingMetrics {
         notifyAll(l -> l.onCooldown(target, duration, kind));
     }
 
+    /**
+     * Gauges of the cooldown state: {@code llmate.router.cooldowns.active} (targets cooling down now) and, per
+     * deployment, {@code llmate.router.deployment.state} (1 available, 0 cooling down; LiteLLM
+     * {@code litellm_deployment_state}). Deployments created later (wildcards) are not listed.
+     */
+    public void bindCooldownGauges(Cooldowns cooldowns, DeploymentRegistry deployments) {
+        if (registry == null) {
+            return;
+        }
+        io.micrometer.core.instrument.Gauge.builder("llmate.router.cooldowns.active", cooldowns,
+                c -> c.active().size()).register(registry);
+        for (String g : deployments.groups()) {
+            for (Deployment d : deployments.deployments(g)) {
+                String key = d.id() + "/" + d.model();
+                io.micrometer.core.instrument.Gauge.builder("llmate.router.deployment.state", cooldowns,
+                        c -> c.isCoolingDown(key) ? 0 : 1).tag("target", key).tag("group", g).register(registry);
+                // LiteLLM litellm_remaining_requests / _tokens: what is left of the minute's rpm / tpm (only for capped deployments)
+                if (d.rpm() > 0) {
+                    io.micrometer.core.instrument.Gauge.builder("llmate.router.deployment.remaining.requests", deployments,
+                            r -> r.remaining(d)[0]).tag("target", key).tag("group", g).register(registry);
+                }
+                if (d.tpm() > 0) {
+                    io.micrometer.core.instrument.Gauge.builder("llmate.router.deployment.remaining.tokens", deployments,
+                            r -> r.remaining(d)[1]).tag("target", key).tag("group", g).register(registry);
+                }
+            }
+        }
+    }
+
     /** No-op instance for tests. */
     public static RoutingMetrics none() {
         return new RoutingMetrics(null, true);
@@ -69,8 +98,36 @@ public class RoutingMetrics {
         notifyAll(l -> l.onFallback(from, to, kind));
     }
 
+    /** An attempt is about to be sent to a target. */
+    public void attempt(String target) {
+        notifyAll(l -> l.onAttempt(target));
+    }
+
     public void cache(boolean hit) {
-        count(hit ? "llmate.cache.hits" : "llmate.cache.misses");
+        cache(hit, null);
+    }
+
+    /** Cache hit / miss, tagged by the requested model or group when known. */
+    public void cache(boolean hit, String group) {
+        if (hit) {
+            notifyAll(l -> l.onCacheHit(group));
+        }
+        String name = hit ? "llmate.cache.hits" : "llmate.cache.misses";
+        if (group == null || group.isBlank()) {
+            count(name);
+        } else {
+            count(name, "group", group);
+        }
+    }
+
+    /** True when at least one {@link RoutingListener} is registered. */
+    public boolean hasListeners() {
+        return !listeners.isEmpty();
+    }
+
+    /** Hands the final {@link RoutingDecision} of a call to the listeners. */
+    public void decision(RoutingDecision decision) {
+        notifyAll(l -> l.onDecision(decision));
     }
 
     public void served(String target, int fallbackDepth) {
@@ -91,6 +148,14 @@ public class RoutingMetrics {
         if (registry != null && millis >= 0) {
             registry.timer(ttft ? "llmate.router.deployment.ttft" : "llmate.router.deployment.latency", "target", target)
                     .record(java.time.Duration.ofMillis(millis));
+        }
+    }
+
+    /** Cost of a served call, summed per provider and model ({@code llmate.cost.total}); unpriced calls are skipped. */
+    public void cost(String provider, String model, double amount) {
+        if (registry != null && amount > 0) {
+            registry.counter("llmate.cost.total", "provider", String.valueOf(provider), "model", String.valueOf(model),
+                    "deployment", provider + "/" + model).increment(amount);
         }
     }
 

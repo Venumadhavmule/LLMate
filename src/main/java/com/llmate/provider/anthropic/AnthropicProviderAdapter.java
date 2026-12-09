@@ -63,11 +63,18 @@ public class AnthropicProviderAdapter implements LlmProviderAdapter {
 
     /** One deployment of a model group: own key / base URL. */
     public AnthropicProviderAdapter(com.llmate.routing.Deployment d) {
+        this(d, null);
+    }
+
+    /** {@code httpTimeout} (nullable) is the hard timeout of the SDK client. */
+    public AnthropicProviderAdapter(com.llmate.routing.Deployment d, java.time.Duration httpTimeout) {
         this.id = d.id();
-        this.chatModel = AnthropicChatModel.builder()
-                .options(AnthropicChatOptions.builder().baseUrl(d.baseUrl()).apiKey(d.apiKey()).maxRetries(0)
-                        .model(d.model()).build())
-                .build();
+        AnthropicChatOptions.Builder ob = AnthropicChatOptions.builder();
+        ob.baseUrl(d.baseUrl()).apiKey(d.apiKey()).maxRetries(0).model(d.model());
+        if (httpTimeout != null) {
+            ob.timeout(httpTimeout);
+        }
+        this.chatModel = AnthropicChatModel.builder().options(ob.build()).build();
         log.info("LLMate >> Anthropic deployment {} ready -> {}", id, d.baseUrl());
     }
 
@@ -82,6 +89,11 @@ public class AnthropicProviderAdapter implements LlmProviderAdapter {
         @Override
         public LlmProviderAdapter create(com.llmate.routing.Deployment deployment) {
             return new AnthropicProviderAdapter(deployment);
+        }
+
+        @Override
+        public LlmProviderAdapter create(com.llmate.routing.Deployment deployment, java.time.Duration httpTimeout) {
+            return new AnthropicProviderAdapter(deployment, httpTimeout);
         }
     }
 
@@ -142,7 +154,7 @@ public class AnthropicProviderAdapter implements LlmProviderAdapter {
                             delta = "";
                         if (chunk.getResult().getMetadata() != null) {
                             String reason = chunk.getResult().getMetadata().getFinishReason();
-                            done = "end_turn".equalsIgnoreCase(reason) || "stop".equalsIgnoreCase(reason);
+                            done = "end_turn".equalsIgnoreCase(reason) || "stop".equalsIgnoreCase(reason) || "tool_calls".equalsIgnoreCase(reason) || "tool_use".equalsIgnoreCase(reason);
                         }
                     }
                     return LlmStreamChunk.builder()
@@ -152,6 +164,8 @@ public class AnthropicProviderAdapter implements LlmProviderAdapter {
                             .deltaContent(delta)
                             .finished(done)
                             .usage(com.llmate.provider.StreamUsage.of(chunk))
+                  .toolCalls(chunk.getResult() == null ? null
+                          : com.llmate.provider.OpenAiChatSupport.toolCalls(chunk.getResult().getOutput()))
                             .build();
                 })
                 .onErrorMap(this::mapException);
@@ -160,14 +174,7 @@ public class AnthropicProviderAdapter implements LlmProviderAdapter {
     // ── Private Helpers ───────────────────────────────────────
 
     private Prompt buildPrompt(LlmChatRequest req) {
-        List<Message> msgs = new ArrayList<>();
-        for (LlmMessage m : req.getMessages()) {
-            msgs.add(switch (m.getRole()) {
-                case SYSTEM -> new SystemMessage(m.getContent());
-                case ASSISTANT -> new AssistantMessage(m.getContent());
-                default -> new UserMessage(m.getContent());
-            });
-        }
+        List<Message> msgs = com.llmate.provider.OpenAiChatSupport.messages(req);
         // Anthropic always requires max_tokens to be explicitly set
         int maxTokens = req.getMaxTokens() != null ? req.getMaxTokens() : 4096;
         AnthropicChatOptions.Builder opts = AnthropicChatOptions.builder()
@@ -175,7 +182,25 @@ public class AnthropicProviderAdapter implements LlmProviderAdapter {
                 .maxTokens(maxTokens);
         if (req.getTemperature() != null)
             opts.temperature((double) req.getTemperature().floatValue());
-        return new Prompt(msgs, opts.build());
+        if (req.getTopP() != null)
+            opts.topP(req.getTopP());
+        if (req.getStop() != null && !req.getStop().isEmpty())
+            opts.stopSequences(req.getStop());
+        var callbacks = com.llmate.provider.OpenAiChatSupport.callbacks(req);
+        opts.toolCallbacks(callbacks);
+        String choice = callbacks.isEmpty() ? null : com.llmate.provider.OpenAiChatSupport.toolChoiceKind(req.getToolChoice());
+        if (choice != null) {
+            opts.toolChoice(switch (choice) {
+                case "none" -> com.anthropic.models.messages.ToolChoice.ofNone(
+                        com.anthropic.models.messages.ToolChoiceNone.builder().build());
+                case "required" -> com.anthropic.models.messages.ToolChoice.ofAny(
+                        com.anthropic.models.messages.ToolChoiceAny.builder().build());
+                case "auto" -> com.anthropic.models.messages.ToolChoice.ofAuto(
+                        com.anthropic.models.messages.ToolChoiceAuto.builder().build());
+                default -> com.anthropic.models.messages.ToolChoice.ofTool(choice.substring("function:".length()));
+            });
+        }
+    return new Prompt(msgs, opts.build());
     }
 
     private LlmChatResponse mapResponse(LlmChatRequest req, ChatResponse spring) {
@@ -195,10 +220,10 @@ public class AnthropicProviderAdapter implements LlmProviderAdapter {
             var u = spring.getMetadata().getUsage();
             int p = u.getPromptTokens() != null ? u.getPromptTokens().intValue() : 0;
             int c = u.getCompletionTokens() != null ? u.getTotalTokens().intValue() : 0;
-            usage = LlmUsage.of(p, c);
+            usage = com.llmate.provider.UsageDetails.apply(LlmUsage.of(p, c), u);
         }
         return new LlmChatResponse(UUID.randomUUID().toString(), providerId(), req.getModel(),
-                List.of(new LlmChoice(0, LlmMessage.assistant(content), finishReason)),
+                List.of(new LlmChoice(0, com.llmate.provider.OpenAiChatSupport.assistant(spring, content), finishReason)),
                 usage, Instant.now());
     }
 

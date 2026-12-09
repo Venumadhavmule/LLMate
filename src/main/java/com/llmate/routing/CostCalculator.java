@@ -3,30 +3,52 @@ package com.llmate.routing;
 import com.llmate.model.LlmUsage;
 
 /**
- * Cost of one call from its token usage and a per-million-token price (LiteLLM {@code completion_cost} for the
- * plain input / output case). Pure; an unpriced call has no cost ({@code null}, never 0).
+ * Cost of one call from its token usage and a per-million-token price (LiteLLM {@code completion_cost}). Pure; an
+ * unpriced call has no cost ({@code null}, never 0).
+ *
+ * <p>A price is {@code {input, output}} or {@code {input, output, cacheRead, cacheWrite}}; a missing or NaN cache
+ * price bills the cached tokens at the input price. Cached tokens are part of the prompt tokens.
  */
 public final class CostCalculator {
 
     private CostCalculator() {
     }
 
-    /** Input and output cost of a call, and their sum. */
-    public record Cost(double input, double output) {
+    /** Cost of the plain input, output, cache reads and cache writes of a call. */
+    public record Cost(double input, double output, double cacheRead, double cacheWrite) {
+        public Cost(double input, double output) {
+            this(input, output, 0, 0);
+        }
+
         public double total() {
-            return input + output;
+            return input + output + cacheRead + cacheWrite;
         }
     }
 
     /**
-     * @param price {input, output} per million tokens, or null when unpriced
+     * @param price {input, output[, cacheRead, cacheWrite]} per million tokens, or null when unpriced
      * @return the cost, or null when {@code price} or {@code usage} is missing
      */
     public static Cost of(double[] price, LlmUsage usage) {
         if (price == null || price.length < 2 || usage == null) {
             return null;
         }
-        return new Cost(usage.getPromptTokens() * price[0] / 1_000_000d,
-                usage.getCompletionTokens() * price[1] / 1_000_000d);
+        if (price.length >= 9 && usage.getPromptTokens() > price[4]) {
+            // LiteLLM: above the threshold the whole call is billed at the higher tier; missing entries keep the base price
+            double[] t = price.clone();
+            for (int k = 0; k < 4; k++) {
+                if (!Double.isNaN(price[5 + k])) {
+                    t[k] = price[5 + k];
+                }
+            }
+            price = java.util.Arrays.copyOf(t, 4);
+        }
+        int read = Math.max(0, usage.getCachedTokens());
+        int write = Math.max(0, usage.getCacheCreationTokens());
+        int plain = Math.max(0, usage.getPromptTokens() - read - write);
+        double readPrice = price.length > 2 && !Double.isNaN(price[2]) ? price[2] : price[0];
+        double writePrice = price.length > 3 && !Double.isNaN(price[3]) ? price[3] : price[0];
+        return new Cost(plain * price[0] / 1_000_000d, usage.getCompletionTokens() * price[1] / 1_000_000d,
+                read * readPrice / 1_000_000d, write * writePrice / 1_000_000d);
     }
 }

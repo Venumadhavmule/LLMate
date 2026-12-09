@@ -88,6 +88,27 @@ class DeploymentGroupTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void dryRunExplainsWhyEachDeploymentIsOrNotACandidate() {
+        LlmateProperties.ModelEntry a = entry("g", "m-a", 1), b = entry("g", "m-b", 1), c = entry("g", "m-c", 1),
+                d = entry("g", "m-d", 1);
+        a.setTags(new java.util.LinkedHashSet<>(List.of("eu")));
+        b.setTags(new java.util.LinkedHashSet<>(List.of("eu")));
+        c.setTags(new java.util.LinkedHashSet<>(List.of("eu")));
+        d.setTags(new java.util.LinkedHashSet<>(List.of("us")));
+        c.setOrder(2);
+        Setup s = new Setup(0.1, a, b, c, d);
+        s.router.setCoolingDownCheck(k -> k.equals("g-2/m-b"));
+        var req = com.llmate.model.LlmChatRequest.builder().model("g").userMessage("hi")
+                .providerOptions(Map.of("tags", List.of("eu"))).build();
+        var out = (List<Map<String, String>>) s.router.explain(req).get("candidates");
+        Map<String, String> status = new java.util.LinkedHashMap<>();
+        out.forEach(m -> status.put(m.get("key"), m.get("status")));
+        assertThat(status).containsEntry("g-1/m-a", "eligible").containsEntry("g-2/m-b", "cooldown")
+                .containsEntry("g-3/m-c", "lower-order").containsEntry("g-4/m-d", "tag-filtered");
+    }
+
+    @Test
     void requestTagsRestrictTheGroupPick() {
         LlmateProperties.ModelEntry a = entry("gpt-4o", "m-a", 1), b = entry("gpt-4o", "m-b", 1), c = entry("gpt-4o", "m-c", 1);
         a.setTags(new java.util.LinkedHashSet<>(List.of("EU")));
@@ -348,6 +369,15 @@ class DeploymentGroupTest {
     }
 
     @Test
+    void siblingsFollowTheGroupStrategyWithinATier() {
+        Setup s = withStrategy("least-busy", entry("g", "m-a", 1), entry("g", "m-b", 1), entry("g", "m-c", 1));
+        var dr = s.router.deployments();
+        dr.stats().begin("g-2/m-b");
+        var primary = dr.byId("g-1").orElseThrow();
+        assertThat(dr.siblings(primary).stream().map(r -> r.resolvedProvider()).toList()).containsExactly("g-3", "g-2");
+    }
+
+    @Test
     void latencyStrategyTriesUnmeasuredFirstThenTheFastest() {
         Setup s = withStrategy("latency-based-routing", entry("g", "m-a", 1), entry("g", "m-b", 1));
         var st = s.router.deployments().stats();
@@ -457,6 +487,16 @@ class DeploymentGroupTest {
     }
 
     @Test
+    void priceSourceTellsDeploymentFromCatalogue() {
+        var a = entry("g", "m-a", 1);
+        a.setCostPerMillionTokens(2.0);
+        Setup s = new Setup(0.0, a, entry("g", "no-such-model-xyz", 1));
+        var dr = s.router.deployments();
+        assertThat(dr.priceSource(dr.deployments("g").get(0))).isEqualTo("deployment");
+        assertThat(dr.priceSource(dr.deployments("g").get(1))).isNull();
+    }
+
+    @Test
     void gatewayCountsInFlightAndRecordsLatencyOfADeployment() {
         Setup s = withStrategy("least-busy", entry("g", "m-a", 1));
         s.factory.made.get("g-1").thenOk("x");
@@ -493,6 +533,37 @@ class DeploymentGroupTest {
         Setup t = new Setup(0.0, only);
         t.router.deployments().stats().begin("h-1/m");
         assertThat(t.router.resolve(request(null, "h")).describe()).isEqualTo("h-1/m"); // safety net
+    }
+
+    @Test
+    void reservationCountsAtOnceThenSettlesToTheRealUsageOrIsRefunded() {
+        DeploymentStats st = new DeploymentStats();
+        var r1 = st.reserveTokens("k", 500);
+        assertThat(st.tokensLastMinute("k")).isEqualTo(500);
+        r1.settle(120);
+        r1.settle(0); // only the first settle counts
+        assertThat(st.tokensLastMinute("k")).isEqualTo(120);
+        var r2 = st.reserveTokens("k", 300);
+        r2.settle(0);
+        assertThat(st.tokensLastMinute("k")).isEqualTo(120);
+    }
+
+    @Test
+    void cappedDeploymentKeepsTheRealUsageAfterACallAndRefundsAFailedOne() {
+        LlmateProperties.ModelEntry e = entry("h", "m", 1);
+        e.setTpm(10_000);
+        Setup t = new Setup(0.0, e);
+        t.props.getRouting().setHardLimits(true);
+        t.props.getRouting().getRetry().setNumRetries(0);
+        var stats = t.router.deployments().stats();
+        t.factory.made.get("h-1").thenOk("x"); // usage 1 + 1
+        t.gateway.chat(request(null, "h"));
+        assertThat(stats.tokensLastMinute("h-1/m")).isEqualTo(2);
+        t.factory.made.get("h-1").script.clear(); // the last scripted answer is sticky: replace it by a failure
+        t.factory.made.get("h-1").thenFail(new com.llmate.exception.LlmProviderException("h-1", "boom", 500));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> t.gateway.chat(request(null, "h")))
+                .isInstanceOf(RuntimeException.class);
+        assertThat(stats.tokensLastMinute("h-1/m")).isEqualTo(2);
     }
 
     @Test
@@ -591,6 +662,21 @@ class DeploymentGroupTest {
     }
 
     @Test
+    void costStrategyWeighsPricesByThePromptSizeAndTheExpectedOutput() {
+        // a: cheap input, dear output; b: the opposite. The mean is equal (20), so only the request size can decide.
+        LlmateProperties.ModelEntry a = entry("g", "m-a", 1), b = entry("g", "m-b", 1);
+        a.setInputCostPerMillion(1.0);
+        a.setOutputCostPerMillion(39.0);
+        b.setInputCostPerMillion(39.0);
+        b.setOutputCostPerMillion(1.0);
+        Setup s = withStrategy("cost-based-routing", a, b);
+        var longPrompt = com.llmate.model.LlmChatRequest.builder().model("g").userMessage("x".repeat(40_000)).maxTokens(100).build();
+        assertThat(s.router.resolve(longPrompt).describe()).isEqualTo("g-1/m-a");
+        var longAnswer = com.llmate.model.LlmChatRequest.builder().model("g").userMessage("hi").maxTokens(8000).build();
+        assertThat(s.router.resolve(longAnswer).describe()).isEqualTo("g-2/m-b");
+    }
+
+    @Test
     void sessionAffinityKeepsADeploymentUntilItCoolsOrExpires() {
         // a stateful random: the first pick is m-b, later picks would be m-a
         double[] r = {0.9};
@@ -678,5 +764,20 @@ class DeploymentGroupTest {
         // no configured price: gpt-4o-mini is far cheaper than gpt-4o in the bundled catalog
         Setup s = withStrategy("cost-based-routing", entry("g", "gpt-4o", 1), entry("g", "gpt-4o-mini", 1));
         assertThat(s.router.resolve(request(null, "g")).describe()).isEqualTo("g-2/gpt-4o-mini");
+    }
+
+    @Test
+    void remainingBudgetOfADeploymentShrinksWithUsage() {
+        var e = entry("g", "m-a", 1);
+        e.setRpm(10);
+        e.setTpm(1000);
+        Setup s = withStrategy("simple-shuffle", e, entry("g", "m-b", 1));
+        var dr = s.router.deployments();
+        var a = dr.deployments("g").get(0);
+        assertThat(dr.remaining(a)).containsExactly(10, 1000);
+        dr.stats().begin("g-1/m-a");
+        dr.stats().addTokens("g-1/m-a", 250);
+        assertThat(dr.remaining(a)).containsExactly(9, 750);
+        assertThat(dr.remaining(dr.deployments("g").get(1))).containsExactly(-1, -1); // no caps configured
     }
 }

@@ -16,7 +16,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class PreCallAndHintsTest {
 
     private static LlmChatRequest big(String provider, String model, int chars) {
-        return LlmChatRequest.builder().provider(provider).model(model).userMessage("x".repeat(chars)).build();
+        return LlmChatRequest.builder().provider(provider).model(model).userMessage("lorem ipsum dolor sit amet ".repeat(chars / 26 + 1).substring(0, chars)).build();
     }
 
     @Test
@@ -28,8 +28,8 @@ class PreCallAndHintsTest {
             p.getRouting().getContextWindowFallbacks().put("gpt-4o", List.of("anthropic/claude-x"));
         }).build(small, large);
 
-        // 100 tokens window, tolerance 2 => 800 chars estimated 200 tokens is allowed, 1000 chars (250) is not
-        var r = rig.gateway.chat(big("openai", "gpt-4o", 1000));
+        // 100 tokens window, tolerance 2 => 200 tokens at most; 2000 chars of English are about 400 BPE tokens
+        var r = rig.gateway.chat(big("openai", "gpt-4o", 2000));
         assertThat(small.calls).isEmpty();
         assertThat(r.getServedBy()).isEqualTo("anthropic/claude-x");
     }

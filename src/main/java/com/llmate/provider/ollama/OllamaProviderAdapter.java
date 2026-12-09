@@ -70,11 +70,22 @@ public class OllamaProviderAdapter implements LlmProviderAdapter {
 
     /** One deployment of a model group: own Ollama server (base URL); no API key. */
     public OllamaProviderAdapter(com.llmate.routing.Deployment d) {
+        this(d, null);
+    }
+
+    /** {@code httpTimeout} (nullable) is the hard timeout of the blocking and the streaming HTTP clients. */
+    public OllamaProviderAdapter(com.llmate.routing.Deployment d, java.time.Duration httpTimeout) {
         this.id = d.id();
         this.baseUrl = d.baseUrl();
-        org.springframework.ai.ollama.api.OllamaApi api = org.springframework.ai.ollama.api.OllamaApi.builder()
-                .baseUrl(d.baseUrl()).build();
+        var ab = org.springframework.ai.ollama.api.OllamaApi.builder().baseUrl(d.baseUrl());
+        if (httpTimeout != null) {
+            ab.restClientBuilder(com.llmate.provider.HttpTimeouts.restClient(httpTimeout))
+                    .webClientBuilder(com.llmate.provider.HttpTimeouts.webClient(httpTimeout));
+        }
+        org.springframework.ai.ollama.api.OllamaApi api = ab.build();
         this.chatModel = OllamaChatModel.builder().ollamaApi(api)
+                // The router owns retries: no retry underneath it.
+                .retryTemplate(new org.springframework.core.retry.RetryTemplate(org.springframework.core.retry.RetryPolicy.withMaxRetries(0)))
                 .options(org.springframework.ai.ollama.api.OllamaChatOptions.builder().model(d.model()).build())
                 .build();
         this.embeddingModel = OllamaEmbeddingModel.builder().ollamaApi(api).build();
@@ -92,6 +103,11 @@ public class OllamaProviderAdapter implements LlmProviderAdapter {
         @Override
         public LlmProviderAdapter create(com.llmate.routing.Deployment deployment) {
             return new OllamaProviderAdapter(deployment);
+        }
+
+        @Override
+        public LlmProviderAdapter create(com.llmate.routing.Deployment deployment, java.time.Duration httpTimeout) {
+            return new OllamaProviderAdapter(deployment, httpTimeout);
         }
     }
 
@@ -151,7 +167,7 @@ public class OllamaProviderAdapter implements LlmProviderAdapter {
                             delta = "";
                         if (chunk.getResult().getMetadata() != null) {
                             String reason = chunk.getResult().getMetadata().getFinishReason();
-                            done = "stop".equalsIgnoreCase(reason);
+                            done = "stop".equalsIgnoreCase(reason) || "tool_calls".equalsIgnoreCase(reason) || "tool_use".equalsIgnoreCase(reason);
                         }
                     }
                     return LlmStreamChunk.builder()
@@ -161,6 +177,8 @@ public class OllamaProviderAdapter implements LlmProviderAdapter {
                             .deltaContent(delta)
                             .finished(done)
                             .usage(com.llmate.provider.StreamUsage.of(chunk))
+                  .toolCalls(chunk.getResult() == null ? null
+                          : com.llmate.provider.OpenAiChatSupport.toolCalls(chunk.getResult().getOutput()))
                             .build();
                 })
                 .onErrorMap(ex -> new LlmProviderException(providerId(), ex.getMessage(), ex));
@@ -212,19 +230,19 @@ public class OllamaProviderAdapter implements LlmProviderAdapter {
     // ── Private Helpers ───────────────────────────────────────
 
     private Prompt buildPrompt(LlmChatRequest req) {
-        List<Message> msgs = new ArrayList<>();
-        for (LlmMessage m : req.getMessages()) {
-            msgs.add(switch (m.getRole()) {
-                case SYSTEM -> new SystemMessage(m.getContent());
-                case ASSISTANT -> new AssistantMessage(m.getContent());
-                default -> new UserMessage(m.getContent());
-            });
-        }
+        List<Message> msgs = com.llmate.provider.OpenAiChatSupport.messages(req);
         OllamaChatOptions.Builder opts = OllamaChatOptions.builder()
                 .model(req.getModel());
         if (req.getTemperature() != null)
             opts.temperature(req.getTemperature());
-        return new Prompt(msgs, opts.build());
+        if (req.getTopP() != null)
+            opts.topP(req.getTopP());
+        if (req.getStop() != null && !req.getStop().isEmpty())
+            opts.stop(req.getStop());
+        if (req.getSeed() != null)
+            opts.seed(req.getSeed());
+        opts.toolCallbacks(com.llmate.provider.OpenAiChatSupport.callbacks(req));
+    return new Prompt(msgs, opts.build());
     }
 
     private LlmChatResponse mapResponse(LlmChatRequest req, ChatResponse spring) {
@@ -244,10 +262,10 @@ public class OllamaProviderAdapter implements LlmProviderAdapter {
             var u = spring.getMetadata().getUsage();
             int p = u.getPromptTokens() != null ? u.getPromptTokens().intValue() : 0;
             int c = u.getCompletionTokens() != null ? u.getCompletionTokens().intValue() : 0;
-            usage = LlmUsage.of(p, c);
+            usage = com.llmate.provider.UsageDetails.apply(LlmUsage.of(p, c), u);
         }
         return new LlmChatResponse(UUID.randomUUID().toString(), providerId(), req.getModel(),
-                List.of(new LlmChoice(0, LlmMessage.assistant(content), finishReason)),
+                List.of(new LlmChoice(0, com.llmate.provider.OpenAiChatSupport.assistant(spring, content), finishReason)),
                 usage, Instant.now());
     }
 }

@@ -38,16 +38,20 @@ public class LlmChatResponse {
     private boolean cacheHit;
     /** Cache key of the request when the response cache applied to it (hit or store), else null. */
     private String cacheKey;
+    /** Deployments of the group at pick time with their status (opt-in routing summary); null otherwise. */
+    private List<java.util.Map<String, String>> candidates;
+    /** Selection strategy of the group at pick time (opt-in routing summary); null otherwise. */
+    private String strategy;
 
     public LlmChatResponse(String id, String provider, String model, List<LlmChoice> choices,
             LlmUsage usage, Instant createdAt) {
-        this(id, provider, model, choices, usage, createdAt, null, 0, 0, null, null, null, null, false, null);
+        this(id, provider, model, choices, usage, createdAt, null, 0, 0, null, null, null, null, false, null, null, null);
     }
 
     /** Shallow copy (choices / usage shared: treated as immutable once built). */
     public LlmChatResponse copy() {
         return new LlmChatResponse(id, provider, model, choices, usage, createdAt, servedBy, fallbackDepth, retries,
-                attempted, cost, modelGroup, durationMs, cacheHit, cacheKey);
+                attempted, cost, modelGroup, durationMs, cacheHit, cacheKey, candidates, strategy);
     }
 
     public String firstContent() {
