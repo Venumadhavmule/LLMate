@@ -280,7 +280,10 @@ class DeploymentGroupTest {
         LlmChatResponse r = s.gateway.chat(request(null, "gpt-4o"));
         assertThat(r.getServedBy()).isEqualTo("gpt-4o-2/m-b");
         assertThat(r.getAttempted()).containsExactly("gpt-4o-1/m-a", "gpt-4o-2/m-b");
-        assertThat(r.getFallbackDepth()).isEqualTo(1);
+        // the RetryPolicy of Setup was built with the default budget, so the retry goes to the sibling at once
+        // (LiteLLM Backoff::Immediate): it counts as a retry, not as a fallback hop
+        assertThat(r.getRetries()).isEqualTo(1);
+        assertThat(r.getFallbackDepth()).isZero();
     }
 
     @Test
@@ -353,6 +356,104 @@ class DeploymentGroupTest {
         st.end("g-2/m-b", 900);
         assertThat(s.router.resolve(request(null, "g")).describe()).isEqualTo("g-1/m-a"); // faster
         assertThat(st.latency("g-1/m-a")).isEqualTo(500.0);
+    }
+
+    @Test
+    void latencyBufferKeepsNearlyAsFastDeploymentsEligible() {
+        for (double buffer : new double[] {0, 0.2}) {
+            Setup s = new Setup(0.99, "latency-based-routing",
+                    entry("g", "m-a", 1), entry("g", "m-b", 1), entry("g", "m-c", 1));
+            s.props.getRouting().getStrategyArgs().put("latency-buffer", buffer);
+            s.props.getModelList().forEach(e -> e.setId(null));
+            var dr = new DeploymentRegistry(s.props, new ProviderRegistry(List.of()), List.of(s.factory), () -> 0.99);
+            var st = dr.stats();
+            st.end("g-1/m-a", 500);
+            st.end("g-2/m-b", 550);
+            st.end("g-3/m-c", 900);
+            var r = new LlmRouter(new ProviderRegistry(List.of()), s.props, dr);
+            assertThat(r.resolve(request(null, "g")).describe()).isEqualTo(buffer == 0 ? "g-1/m-a" : "g-2/m-b");
+        }
+    }
+
+    @Test
+    void supportedEndpointsRestrictWhatADeploymentServes() {
+        var a = entry("g", "m-a", 1);
+        a.setSupportedEndpoints(new java.util.LinkedHashSet<>(List.of("chat")));
+        var b = entry("g", "m-b", 1);
+        Setup s = new Setup(0.0, a, b);
+        var dr = s.router.deployments();
+        assertThat(dr.serves("g-1", com.llmate.model.LlmCapability.CHAT)).isTrue();
+        assertThat(dr.serves("g-1", com.llmate.model.LlmCapability.STREAMING)).isTrue();
+        assertThat(dr.serves("g-1", com.llmate.model.LlmCapability.EMBEDDINGS)).isFalse();
+        assertThat(dr.serves("g-2", com.llmate.model.LlmCapability.EMBEDDINGS)).isTrue();
+        // chat never lands on the embeddings-only deployment, even when selection would pick it
+        var emb = entry("e", "m-e", 1);
+        emb.setSupportedEndpoints(new java.util.LinkedHashSet<>(List.of("embeddings")));
+        Setup s2 = new Setup(0.0, emb, entry("e", "m-c", 1));
+        assertThat(s2.router.resolve(request(null, "e")).describe()).isEqualTo("e-2/m-c");
+        var bad = entry("h", "m", 1);
+        bad.setSupportedEndpoints(new java.util.LinkedHashSet<>(List.of("nope")));
+        LlmateProperties p = new LlmateProperties();
+        p.setModelList(List.of(bad));
+        assertThatThrownBy(() -> new DeploymentRegistry(p, new ProviderRegistry(List.of()), List.of(new FakeFactory())))
+                .hasMessageContaining("supported-endpoints");
+    }
+
+    @Test
+    void routingGroupUnitesMemberGroupsAndPriorityModeOrdersThem() {
+        var rg = new LlmateProperties.RoutingConfig.RoutingGroup();
+        rg.setName("all");
+        rg.setMembers(List.of("slow", "fast"));
+        Setup s = new Setup(0.99, entry("fast", "m-f", 1), entry("slow", "m-s", 1));
+        // routing group declared after construction needs a rebuild
+        s.props.getModelList().forEach(e -> e.setId(null));
+        s.props.getRouting().setRoutingGroups(List.of(rg));
+        var dr = new DeploymentRegistry(s.props, new ProviderRegistry(List.of()), List.of(new FakeFactory()), () -> 0.99);
+        assertThat(dr.deployments("all")).hasSize(2);
+        // no priority mode: weighted random over both (0.99 picks the last)
+        assertThat(dr.pick("all", k -> false).orElseThrow().describe()).isEqualTo("fast-1/m-f");
+        rg.setPriorityMode(true);
+        s.props.getModelList().forEach(e -> e.setId(null));
+        var dr2 = new DeploymentRegistry(s.props, new ProviderRegistry(List.of()), List.of(new FakeFactory()), () -> 0.99);
+        // first listed member (slow) is priority 1 and wins whatever the random value
+        assertThat(dr2.pick("all", k -> false).orElseThrow().describe()).isEqualTo("slow-1/m-s");
+        assertThat(dr2.deployments("all")).extracting(Deployment::order).containsExactly(1, 2);
+        rg.setMembers(List.of("nope"));
+        assertThatThrownBy(() -> new DeploymentRegistry(s.props, new ProviderRegistry(List.of()), List.of(new FakeFactory())))
+                .hasMessageContaining("unknown member");
+    }
+
+    @Test
+    void crossGroupCollisionCheckRejectsTheSameUpstreamWithDifferentLimits() {
+        LlmateProperties p = new LlmateProperties();
+        var a = entry("g1", "m", 1);
+        var b = entry("g2", "m", 1);
+        b.setRpm(10);
+        p.setModelList(new ArrayList<>(List.of(a, b)));
+        new DeploymentRegistry(p, new ProviderRegistry(List.of()), List.of(new FakeFactory())); // only a WARN
+        p.getRouting().setCrossGroupCollisionCheck(true);
+        p.getModelList().forEach(e -> e.setId(null));
+        assertThatThrownBy(() -> new DeploymentRegistry(p, new ProviderRegistry(List.of()), List.of(new FakeFactory())))
+                .hasMessageContaining("different rpm");
+        b.setRpm(0);
+        p.getModelList().forEach(e -> e.setId(null));
+        new DeploymentRegistry(p, new ProviderRegistry(List.of()), List.of(new FakeFactory())); // same limits: fine
+    }
+
+    @Test
+    void weightedFailoverReordersSiblingsByWeightWithinATier() {
+        LlmateProperties p = new LlmateProperties();
+        p.getRouting().setWeightedFailover(true);
+        p.setModelList(new ArrayList<>(List.of(entry("g", "m-a", 1), entry("g", "m-b", 1), entry("g", "m-c", 8))));
+        var dr = new DeploymentRegistry(p, new ProviderRegistry(List.of()), List.of(new FakeFactory()), () -> 0.9);
+        var primary = dr.deployments("g").isEmpty() ? null : dr.byId("g-1").orElseThrow();
+        // remaining weights b=1, c=8: random 0.9 lands on c first
+        assertThat(dr.siblings(primary).stream().map(r -> r.resolvedProvider()).toList()).containsExactly("g-3", "g-2");
+        p.getRouting().setWeightedFailover(false);
+        p.getModelList().forEach(e -> e.setId(null));
+        var dr2 = new DeploymentRegistry(p, new ProviderRegistry(List.of()), List.of(new FakeFactory()), () -> 0.9);
+        assertThat(dr2.siblings(dr2.byId("g-1").orElseThrow()).stream().map(r -> r.resolvedProvider()).toList())
+                .containsExactly("g-2", "g-3");
     }
 
     @Test
@@ -479,6 +580,17 @@ class DeploymentGroupTest {
     }
 
     @Test
+    void costStrategyUsesSeparateInputAndOutputPrices() {
+        LlmateProperties.ModelEntry a = entry("g", "m-a", 1), b = entry("g", "m-b", 1);
+        a.setInputCostPerMillion(10.0);
+        a.setOutputCostPerMillion(30.0);   // mean 20
+        b.setInputCostPerMillion(1.0);
+        b.setOutputCostPerMillion(5.0);    // mean 3
+        Setup s = withStrategy("cost-based-routing", a, b);
+        assertThat(s.router.resolve(request(null, "g")).describe()).isEqualTo("g-2/m-b");
+    }
+
+    @Test
     void sessionAffinityKeepsADeploymentUntilItCoolsOrExpires() {
         // a stateful random: the first pick is m-b, later picks would be m-a
         double[] r = {0.9};
@@ -559,5 +671,12 @@ class DeploymentGroupTest {
                 .isEqualTo("fast");
         assertThat(s.router.preRoute(com.llmate.model.LlmChatRequest.builder().provider("openai").model("auto").userMessage("VIP").build()).getModel())
                 .isEqualTo("auto");
+    }
+
+    @Test
+    void costStrategyFallsBackToTheCatalogPrice() {
+        // no configured price: gpt-4o-mini is far cheaper than gpt-4o in the bundled catalog
+        Setup s = withStrategy("cost-based-routing", entry("g", "gpt-4o", 1), entry("g", "gpt-4o-mini", 1));
+        assertThat(s.router.resolve(request(null, "g")).describe()).isEqualTo("g-2/gpt-4o-mini");
     }
 }

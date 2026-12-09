@@ -80,24 +80,69 @@ public class LlmController {
      *   }'
      * </pre>
      */
-    private static ResponseEntity.BodyBuilder routed(ResponseEntity.BodyBuilder b,
+    /** {@code x-llmate-deployment-id} and {@code x-llmate-api-base} (host only) of the serving deployment, if any. */
+    private ResponseEntity.BodyBuilder deploymentHeaders(ResponseEntity.BodyBuilder b, String servedBy) {
+        gateway.router().deployments().deploymentOfServedBy(servedBy).ifPresent(d -> {
+            b.header("x-llmate-deployment-id", d.id());
+            String host = com.llmate.routing.DeploymentRegistry.apiBaseHost(d.baseUrl());
+            if (host != null) {
+                b.header("x-llmate-api-base", host);
+            }
+        });
+        return b;
+    }
+
+    /** {@code x-llmate-response-cost}, {@code -input} and {@code -output} (LiteLLM cost headers); 0 for a cache hit. */
+    private ResponseEntity.BodyBuilder costHeaders(ResponseEntity.BodyBuilder b, String servedBy,
+            com.llmate.model.LlmUsage usage) {
+        double in = 0;
+        double out = 0;
+        if (!"cache".equals(servedBy)) {
+            var c = gateway.costOfServed(servedBy, usage);
+            if (c == null) {
+                return b;
+            }
+            in = c.input();
+            out = c.output();
+        }
+        return b.header("x-llmate-response-cost", fmtCost(in + out))
+                .header("x-llmate-response-cost-input", fmtCost(in))
+                .header("x-llmate-response-cost-output", fmtCost(out));
+    }
+
+    private static String fmtCost(double v) {
+        return String.format(java.util.Locale.ROOT, "%.8f", v);
+    }
+
+    private ResponseEntity.BodyBuilder routed(ResponseEntity.BodyBuilder b,
             com.llmate.gateway.LlmGateway.OpResult<?> r) {
+        deploymentHeaders(b, r.servedBy());
+        if ("cache".equals(r.servedBy())) {
+            b.header("x-llmate-cache-hit", "true");
+        }
         if (r.servedBy() != null) {
             b.header("x-llmate-served-by", r.servedBy());
         }
         if (r.attempted() != null && !r.attempted().isEmpty()) {
             b.header("x-llmate-attempted", String.join(",", r.attempted()));
         }
+        if (r.group() != null) {
+            b.header("x-llmate-model-group", r.group());
+            b.header("x-llmate-duration-ms", String.valueOf(r.durationMs()));
+        }
         return b.header("x-llmate-fallback-depth", String.valueOf(r.fallbackDepth()))
                 .header("x-llmate-retries", String.valueOf(r.retries()));
     }
 
     @PostMapping("/chat")
-    public ResponseEntity<ChatResponseDto> chat(@RequestBody ChatRequestDto body) {
+    public ResponseEntity<ChatResponseDto> chat(@RequestBody ChatRequestDto body,
+            @org.springframework.web.bind.annotation.RequestHeader(value = "Cache-Control", required = false) String cacheControl) {
+        applyCacheControlHeader(body, cacheControl);
         log.debug("POST /api/v1/chat  model={} messages={}", body.getModel(),
                 body.getMessages() != null ? body.getMessages().size() : 0);
         LlmChatResponse response = gateway.chat(toRequest(body));
         ResponseEntity.BodyBuilder ok = ResponseEntity.ok();
+        deploymentHeaders(ok, response.getServedBy());
         if (response.getServedBy() != null) {
             ok.header("x-llmate-served-by", response.getServedBy());
         }
@@ -106,7 +151,38 @@ public class LlmController {
         }
         ok.header("x-llmate-fallback-depth", String.valueOf(response.getFallbackDepth()));
         ok.header("x-llmate-retries", String.valueOf(response.getRetries()));
-        return ok.body(ChatResponseDto.from(response));
+        if (response.getModelGroup() != null) {
+            ok.header("x-llmate-model-group", response.getModelGroup());
+        }
+        if (response.getDurationMs() != null) {
+            ok.header("x-llmate-duration-ms", String.valueOf(response.getDurationMs()));
+        }
+        if (response.isCacheHit()) {
+            ok.header("x-llmate-cache-hit", "true");
+        }
+        if (response.getCacheKey() != null) {
+            ok.header("x-llmate-cache-key", response.getCacheKey());
+        }
+        if (response.getCost() != null) {
+            if (response.isCacheHit()) {
+                costHeaders(ok, "cache", null);
+            } else {
+                costHeaders(ok, response.getServedBy(), response.getUsage());
+            }
+        }
+        ChatResponseDto dto = ChatResponseDto.from(response);
+        if (props.getRouting().isExposeDecision() || includeRouting(body)) {
+            dto.setRouting(ChatResponseDto.routingOf(response));
+        }
+        return ok.body(dto);
+    }
+
+    private static boolean includeRouting(ChatRequestDto body) {
+        if (body.getIncludeRouting() != null) {
+            return body.getIncludeRouting();
+        }
+        Object v = body.getProviderOptions() == null ? null : body.getProviderOptions().get("include_routing");
+        return Boolean.TRUE.equals(v) || (v instanceof String s && Boolean.parseBoolean(s.trim()));
     }
 
     // ══════════════════════════════════════════════════════════
@@ -176,7 +252,8 @@ public class LlmController {
      * </pre>
      */
     @PostMapping(value = "/chat/stream/json", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public Flux<Map<String, Object>> chatStreamJson(@RequestBody ChatRequestDto body) {
+    public Flux<org.springframework.http.codec.ServerSentEvent<Map<String, Object>>> chatStreamJson(
+            @RequestBody ChatRequestDto body) {
         log.debug("POST /api/v1/chat/stream/json  model={}", body.getModel());
         return gateway.chatStream(toRequest(body))
                 .map(chunk -> {
@@ -189,7 +266,10 @@ public class LlmController {
                     if (chunk.getProviderOptions() != null) {
                         event.put("providerOptions", chunk.getProviderOptions());
                     }
-                    return event;
+                    boolean routing = chunk.getProviderOptions() != null
+                            && chunk.getProviderOptions().containsKey("routing");
+                    var sse = org.springframework.http.codec.ServerSentEvent.<Map<String, Object>>builder(event);
+                    return (routing ? sse.event("llmate-routing") : sse).build();
                 });
     }
 
@@ -222,7 +302,8 @@ public class LlmController {
                 body.getInputs() != null ? body.getInputs() : List.of(),
                 body.getTenantId());
         var res = gateway.embedWithMeta(request, body.getNumRetries(), body.getTimeout(), gateway.router().effectiveTags(body.getTags()));
-        return routed(ResponseEntity.ok(), res).body(EmbeddingResponseDto.from(res.value()));
+        return costHeaders(routed(ResponseEntity.ok(), res), res.servedBy(), res.value().getUsage())
+                .body(EmbeddingResponseDto.from(res.value()));
     }
 
     // ══════════════════════════════════════════════════════════
@@ -245,7 +326,7 @@ public class LlmController {
     @GetMapping("/providers")
     public List<ProviderInfoDto> providers() {
         return registry.all().stream()
-                .map(a -> ProviderInfoDto.from(a, gateway.cooldowns().activeFor(a.providerId())))
+                .map(a -> ProviderInfoDto.from(a, gateway.cooldowns().activeFor(a.providerId()), gateway.cooldowns().isAvailable(a)))
                 .sorted((a, b) -> a.getProviderId().compareTo(b.getProviderId()))
                 .toList();
     }
@@ -268,7 +349,7 @@ public class LlmController {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("defaultProvider", routing.getDefaultProvider());
         result.put("defaultModel", routing.getDefaultModel());
-        result.put("aliases", routing.getAliases());
+        result.put("aliases", routing.visibleAliases());
         result.put("fallbacks", routing.getFallbacks());
         Map<String, Object> groups = new LinkedHashMap<>();
         var stats = gateway.router().deployments();
@@ -281,6 +362,16 @@ public class LlmController {
                 m.put("model", d.model());
                 m.put("weight", d.weight());
                 m.put("order", d.order());
+                Integer window = stats.maxInputTokensOf(d);
+                if (window != null) {
+                    m.put("maxInputTokens", window);
+                    m.put("maxInputTokensFrom", stats.hasOwnMaxInputTokens(d.id()) ? "deployment" : "catalogue");
+                }
+                stats.info(d).ifPresent(i -> {
+                    if (i.blendedCost() != null && stats.costOf(d.id()) == null) {
+                        m.put("catalogCostPerMillionTokens", i.blendedCost());
+                    }
+                });
                 if (stats.costOf(d.id()) != null) {
                     m.put("costPerMillionTokens", stats.costOf(d.id()));
                 }
@@ -339,9 +430,38 @@ public class LlmController {
      * For full Spring Boot health (including disk, DB, etc.) use /actuator/health
      * instead.
      */
+    /** Latest background probe of each deployment / provider (LiteLLM {@code /health}); a result older than the staleness window is flagged. */
+    @GetMapping("/health/deployments")
+    public ResponseEntity<Map<String, Object>> deploymentHealth() {
+        var hc = gateway.healthChecker();
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("enabled", hc != null);
+        if (hc == null) {
+            return ResponseEntity.ok(body);
+        }
+        long now = System.currentTimeMillis();
+        body.put("intervalMs", hc.interval().toMillis());
+        body.put("staleAfterMs", hc.staleAfter().toMillis());
+        List<Map<String, Object>> list = new java.util.ArrayList<>();
+        for (var r : hc.results()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", r.id());
+            m.put("healthy", r.healthy());
+            m.put("checkedAt", java.time.Instant.ofEpochMilli(r.checkedAtMillis()).toString());
+            m.put("ageMs", now - r.checkedAtMillis());
+            m.put("stale", now - r.checkedAtMillis() > hc.staleAfter().toMillis());
+            if (r.error() != null) {
+                m.put("error", r.error());
+            }
+            list.add(m);
+        }
+        body.put("results", list);
+        return ResponseEntity.ok(body);
+    }
+
     @GetMapping("/health")
     public ResponseEntity<Map<String, Object>> health() {
-        long available = registry.availableCount();
+        long available = registry.all().stream().filter(gateway.cooldowns()::isAvailable).count();
         long total = registry.size();
 
         Map<String, Object> body = new LinkedHashMap<>();
@@ -353,7 +473,7 @@ public class LlmController {
                 .map(a -> Map.of(
                         "id", a.providerId(),
                         "name", a.displayName(),
-                        "available", a.isAvailable(),
+                        "available", gateway.cooldowns().isAvailable(a),
                         "capabilities", a.capabilities().stream().map(Enum::name).sorted().toList()))
                 .toList());
 
@@ -540,7 +660,50 @@ public class LlmController {
     // Exception Handlers
     // ==============================================================
 
+    /** Folds the typed {@code cache} field and the {@code Cache-Control} header into {@code providerOptions.cache}; explicit providerOptions win. */
+    static void applyCacheControlHeader(ChatRequestDto body, String header) {
+        Map<String, Object> merged = new LinkedHashMap<>();
+        if (header != null) {
+            for (String part : header.split(",")) {
+                String[] kv = part.trim().toLowerCase(java.util.Locale.ROOT).split("=", 2);
+                switch (kv[0]) {
+                    case "no-cache" -> merged.put("no-cache", true);
+                    case "no-store" -> merged.put("no-store", true);
+                    case "s-maxage", "max-age" -> {
+                        if (kv.length == 2) {
+                            merged.put("s-maxage", kv[1].trim());
+                        }
+                    }
+                    default -> { }
+                }
+            }
+        }
+        if (body.getCache() != null) {
+            merged.putAll(body.getCache());
+        }
+        if (body.getProviderOptions() != null && body.getProviderOptions().get("cache") instanceof Map<?, ?> m) {
+            m.forEach((k, v) -> merged.put(String.valueOf(k), v));
+        }
+        if (merged.isEmpty()) {
+            return;
+        }
+        Map<String, Object> opts = new LinkedHashMap<>();
+        if (body.getProviderOptions() != null) {
+            opts.putAll(body.getProviderOptions());
+        }
+        opts.put("cache", merged);
+        body.setProviderOptions(opts);
+    }
+
     private LlmChatRequest toRequest(ChatRequestDto body) {
+        if (body.getIncludeRouting() != null) {
+            Map<String, Object> opts = new LinkedHashMap<>();
+            if (body.getProviderOptions() != null) {
+                opts.putAll(body.getProviderOptions());
+            }
+            opts.put("include_routing", body.getIncludeRouting());
+            body.setProviderOptions(opts);
+        }
         List<LlmMessage> messages = body.getMessages() != null
                 ? body.getMessages().stream().map(ChatMessageDto::toModel).toList()
                 : List.of();

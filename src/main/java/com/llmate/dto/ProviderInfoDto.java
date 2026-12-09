@@ -26,10 +26,10 @@ public class ProviderInfoDto {
                 a.providerId(), a.displayName(), a.capabilities(), a.isAvailable(), java.util.Map.of());
     }
 
-    public static ProviderInfoDto from(LlmProviderAdapter a, java.util.Map<String, java.time.Duration> cooling) {
+    public static ProviderInfoDto from(LlmProviderAdapter a, java.util.Map<String, java.time.Duration> cooling, boolean available) {
         java.util.Map<String, Long> ms = new java.util.TreeMap<>();
         cooling.forEach((k, d) -> ms.put(k, d.toMillis()));
         return new ProviderInfoDto(
-                a.providerId(), a.displayName(), a.capabilities(), a.isAvailable(), ms);
+                a.providerId(), a.displayName(), a.capabilities(), available, ms);
     }
 }

@@ -49,6 +49,18 @@ public final class Cooldowns {
     private final Map<String, Long> unhealthy = new ConcurrentHashMap<>();
     private final boolean healthRouting;
 
+    /** Notified when a key enters cooldown. */
+    @FunctionalInterface
+    public interface CooldownListener {
+        void onCooldown(String key, Duration duration, LlmFailureKind kind);
+    }
+
+    private volatile CooldownListener listener;
+
+    public void setCooldownListener(CooldownListener l) {
+        this.listener = l;
+    }
+
     public Cooldowns(LlmateProperties props) {
         this.healthRouting = props.getRouting().getHealthCheck().isEnabled();
         LlmateProperties.CooldownConfig c = props.getRouting().getCooldown();
@@ -189,6 +201,10 @@ public final class Cooldowns {
                 }
             }
             until.put(key, now + d.toMillis());
+            CooldownListener l = listener;
+            if (l != null) {
+                l.onCooldown(key, d, failure.failureKind());
+            }
         }
     }
 
@@ -203,6 +219,14 @@ public final class Cooldowns {
         } else {
             unhealthy.put(id, clockMillis.getAsLong() + ttl.toMillis());
         }
+    }
+
+    /**
+     * Availability for status endpoints: the stored background health result when health checks are enabled
+     * (no probe on the request path), otherwise a direct {@code isAvailable()} probe as before.
+     */
+    public boolean isAvailable(com.llmate.provider.LlmProviderAdapter a) {
+        return healthRouting ? !providerUnhealthy(a.providerId()) : a.isAvailable();
     }
 
     private boolean providerUnhealthy(String key) {

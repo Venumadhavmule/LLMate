@@ -113,4 +113,38 @@ class NonChatCallLoopTest {
         // "emb" -> b/e2 (b not registered), plus "nope/zzz" and the blank entry
         assertThat(new LlmRouter(r.registry, r.props).validateChains()).hasSize(3);
     }
+
+    @Test
+    void embedRetryGoesToAFreeSiblingWithoutWaitOrFallbackDepth() {
+        var props = new com.llmate.config.LlmateProperties();
+        var models = new ArrayList<String>();
+        var made = new java.util.LinkedHashMap<String, OpAdapter>();
+        for (String m : List.of("e-a", "e-b")) {
+            var e = new com.llmate.config.LlmateProperties.ModelEntry();
+            e.setName("emb");
+            e.setModel(m);
+            e.setBaseUrl("http://x");
+            e.setWeight(1.0);
+            props.getModelList().add(e);
+        }
+        var factory = new com.llmate.provider.ProviderClientFactory() {
+            @Override public String providerType() { return "openai-compatible"; }
+            @Override public LlmProviderAdapter create(Deployment d) {
+                return made.computeIfAbsent(d.id(), id -> new OpAdapter(id, id.endsWith("-1") ? 99 : 0,
+                        LlmCapability.EMBEDDINGS));
+            }
+        };
+        var registry = new com.llmate.provider.ProviderRegistry(List.of());
+        var dr = new DeploymentRegistry(props, registry, List.of(factory), () -> 0.0);
+        var router = new LlmRouter(registry, props, dr);
+        var sleeps = new ArrayList<Duration>();
+        var gateway = new com.llmate.gateway.LlmGateway(router, registry,
+                List.<com.llmate.filter.LlmRequestFilter>of(), new com.llmate.memory.LlmChatMemoryService(),
+                props, new RetryPolicy(props), RoutingMetrics.none(), sleeps::add, () -> 0.0);
+        var res = gateway.embedWithMeta(LlmEmbeddingRequest.single(null, "emb", "hi"));
+        assertThat(res.fallbackDepth()).isZero();
+        assertThat(res.retries()).isEqualTo(1);
+        assertThat(sleeps).isEmpty();
+        assertThat(res.servedBy()).endsWith("/e-b");
+    }
 }

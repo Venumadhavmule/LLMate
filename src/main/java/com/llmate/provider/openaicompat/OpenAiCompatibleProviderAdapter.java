@@ -98,6 +98,7 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
                   .model(request.getModel())
                   .deltaContent(delta)
                   .finished(done)
+                            .usage(com.llmate.provider.StreamUsage.of(chunk))
                   .build();
         })
         .onErrorMap(this::mapException);

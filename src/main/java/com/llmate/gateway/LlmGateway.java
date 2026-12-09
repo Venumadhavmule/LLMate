@@ -8,6 +8,7 @@ import com.llmate.routing.ContextWindowCheck;
 import com.llmate.routing.Cooldowns;
 import com.llmate.routing.FallbackChains;
 import com.llmate.routing.MockFailures;
+import com.llmate.routing.CostCalculator;
 import com.llmate.routing.RetryPolicy;
 import com.llmate.routing.RoutingMetrics;
 import com.llmate.provider.ProviderErrorClassifier;
@@ -27,6 +28,7 @@ import reactor.core.publisher.Flux;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.time.Duration;
@@ -105,6 +107,8 @@ public class LlmGateway {
     private final DoubleSupplier random;
     private final ContextWindowCheck contextWindow;
     private final Cooldowns cooldowns;
+    private final com.llmate.cache.ResponseCache<LlmChatResponse> responseCache;
+    private final com.llmate.cache.ResponseCache<float[]> embeddingCache;
     private com.llmate.routing.HealthChecker healthChecker;
 
     /** Blocking sleep, injectable so tests do not wait. */
@@ -151,6 +155,15 @@ public class LlmGateway {
         this.sleeper = sleeper;
         this.random = random;
         this.cooldowns = new Cooldowns(props);
+        this.cooldowns.setCooldownListener(metrics::cooldown);
+        this.responseCache = props.getCache().isEnabled()
+                ? new com.llmate.cache.InMemoryResponseCache<LlmChatResponse>(props.getCache().getMaxEntries(),
+                        System::currentTimeMillis, LlmChatResponse::copy)
+                : null;
+        this.embeddingCache = props.getCache().isEnabled()
+                ? new com.llmate.cache.InMemoryResponseCache<float[]>(props.getCache().getMaxEntries() * 10,
+                        System::currentTimeMillis, float[]::clone)
+                : null;
         router.setCoolingDownCheck(cooldowns::isCoolingDown);
         router.deployments().groups().forEach(g -> router.deployments().deployments(g)
                 .forEach(d -> {
@@ -160,11 +173,12 @@ public class LlmGateway {
                     }
                 }));
         if (props.getRouting().getHealthCheck().isEnabled()) {
-            healthChecker = new com.llmate.routing.HealthChecker(registry, cooldowns, props);
+            healthChecker = new com.llmate.routing.HealthChecker(registry, cooldowns, props,
+                    router.deployments()::healthCheckDisabled);
             healthChecker.start();
         }
         this.contextWindow = new ContextWindowCheck(props.getRouting().getMaxInputTokens(),
-                props.getRouting().getContextWindowTolerance());
+                props.getRouting().getContextWindowTolerance(), router.deployments().catalog());
 
         log.info("LLMate Gateway initialized | filters={} retries(default)={} maxFallbacks={}",
                 filters.size(), props.getRouting().getRetry().getNumRetries() != null
@@ -240,6 +254,11 @@ public class LlmGateway {
         return router;
     }
 
+    /** Background health checker, or null when {@code llmate.routing.health-check.enabled} is off. */
+    public com.llmate.routing.HealthChecker healthChecker() {
+        return healthChecker;
+    }
+
     /** Failure memory (disabled unless {@code llmate.routing.cooldown.enabled}). */
     @jakarta.annotation.PreDestroy
     void stopHealthChecker() {
@@ -263,6 +282,8 @@ public class LlmGateway {
         final AtomicInteger attempts = new AtomicInteger();
         int retries;
         int fallbackDepth;
+        /** Set when a retryable failure was handed to a sibling deployment at once (counts as a retry, not a fallback). */
+        boolean repick;
         /** Per-request {@code providerOptions.num_retries}, or null. */
         Integer retriesOverride;
 
@@ -281,8 +302,48 @@ public class LlmGateway {
      * own HTTP timeouts apply, as before.
      */
     private LlmChatResponse chatWithTimeout(ProviderResolution target, LlmChatRequest routed) {
-        return measured(target, () -> withTimeout(target.resolvedProvider(), timeoutOverride(routed),
+        return measured(target, () -> withTimeout(target.resolvedProvider(), effectiveTimeout(target, routed),
                 () -> target.adapter().chat(routed)));
+    }
+
+    /** Timeout of one call: request {@code timeout}, else the deployment's, else {@code llmate.routing.timeout}, else null. */
+    /** Retry budget: request value, else the deployment's {@code num-retries}, else the router policy. */
+    private int retryBudget(Integer requestOverride, ProviderResolution target, String group, LlmException failure) {
+        if (requestOverride != null) {
+            return requestOverride;
+        }
+        Integer d = router.deployments().numRetriesOf(target.resolvedProvider());
+        return d != null ? d : retryPolicy.budget(group, failure.failureKind());
+    }
+
+    private Duration effectiveTimeout(ProviderResolution target, LlmChatRequest routed) {
+        Duration d = timeoutOverride(routed);
+        return d != null ? d : defaultTimeout(target);
+    }
+
+    private Duration defaultTimeout(ProviderResolution target) {
+        Duration d = router.deployments().timeoutOf(target.resolvedProvider());
+        return d != null ? d : props.getRouting().getTimeout();
+    }
+
+    /** Idle-gap timeout: request {@code stream_idle_timeout}, else the deployment's, else the router's. */
+    private Duration effectiveStreamIdleTimeout(ProviderResolution target, LlmChatRequest routed) {
+        Duration d = streamIdleTimeoutOverride(routed);
+        if (d != null) {
+            return d;
+        }
+        d = router.deployments().streamIdleTimeoutOf(target.resolvedProvider());
+        return d != null ? d : props.getRouting().getStreamIdleTimeout();
+    }
+
+    /** First-chunk timeout: request {@code stream_timeout} / {@code timeout}, else the deployment's, else the router's. */
+    private Duration effectiveStreamTimeout(ProviderResolution target, LlmChatRequest routed) {
+        Duration d = streamTimeoutOverride(routed);
+        if (d != null) {
+            return d;
+        }
+        d = router.deployments().streamTimeoutOf(target.resolvedProvider());
+        return d != null ? d : props.getRouting().getStreamTimeout();
     }
 
     /** Counts the call as in flight on its deployment and records its latency when it succeeds. */
@@ -295,10 +356,18 @@ public class LlmGateway {
         try {
             T r = call.get();
             latency = (System.nanoTime() - t0) / 1_000_000;
+            metrics.deploymentLatency(key, latency, false);
             if (r instanceof com.llmate.model.LlmChatResponse cr && cr.getUsage() != null) {
                 stats.addTokens(key, cr.getUsage().getTotalTokens());
             }
             return r;
+        } catch (com.llmate.exception.LlmException e) {
+            // a timeout counts as a very slow sample so latency-based routing steers away (LiteLLM time_to_penalize)
+            double penalty = props.getRouting().getStrategyArgs().getOrDefault("timeout-penalty-ms", 60_000.0);
+            if (penalty > 0 && e.failureKind() == com.llmate.exception.LlmFailureKind.TIMEOUT) {
+                latency = (long) penalty;
+            }
+            throw e;
         } finally {
             stats.end(key, latency);
         }
@@ -379,6 +448,20 @@ public class LlmGateway {
         return timeoutOverride(r);
     }
 
+    /** Per-request {@code providerOptions.stream_idle_timeout}, seconds: maximum gap between two stream chunks. */
+    public static Duration streamIdleTimeoutOverride(LlmChatRequest r) {
+        if (r == null || r.getProviderOptions() == null || r.getProviderOptions().get("stream_idle_timeout") == null) {
+            return null;
+        }
+        Object v = r.getProviderOptions().get("stream_idle_timeout");
+        try {
+            double sec = v instanceof Number n ? n.doubleValue() : Double.parseDouble(v.toString().trim());
+            return sec > 0 ? Duration.ofMillis((long) (sec * 1000)) : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
     /** Per-request retry override ({@code providerOptions.num_retries}, LiteLLM {@code num_retries}). */
     static Integer retriesOverride(LlmChatRequest r) {
         if (r == null || r.getProviderOptions() == null) {
@@ -428,6 +511,27 @@ public class LlmGateway {
         // 1. Pre-process through all filters
         LlmChatRequest processed = router.preRoute(applyPreProcessors(request));
 
+        // 1b. Response cache (exact match)
+        com.llmate.cache.CacheControls cc = com.llmate.cache.CacheControls.of(processed);
+        String cacheKey = null;
+        if (responseCache != null && cacheEnabledFor(cc)) {
+            cacheKey = com.llmate.cache.CacheKeys.chatKey(processed,
+                    cc.namespace() != null ? cc.namespace() : props.getCache().getNamespace());
+            if (!cc.noCache()) {
+                Optional<LlmChatResponse> hit = responseCache.get(cacheKey, cc.sMaxAge());
+                if (hit.isPresent()) {
+                    LlmChatResponse h = hit.get();
+                    h.setCacheHit(true);
+                    h.setCacheKey(cacheKey);
+                    h.setCost(0.0);
+                    h.setDurationMs(System.currentTimeMillis() - start);
+                    metrics.cache(true);
+                    return h;
+                }
+                metrics.cache(false);
+            }
+        }
+
         // 2. Route to a concrete provider + model
         ProviderResolution primary = router.resolve(processed);
         List<String> keys = router.lookupKeys(processed, primary);
@@ -440,19 +544,29 @@ public class LlmGateway {
         LlmChatResponse response = null;
         LlmException primaryError = null;
         try {
+            LlmException cooled = cooledPrimary(st, primary);
+            if (cooled != null) {
+                throw cooled;
+            }
             response = callWithRetries(st, primary);
         } catch (LlmException ex) {
             primaryError = ex;
             LlmFailureKind kind = ex.failureKind();
             ProviderResolution from = primary;
             for (ProviderResolution next : failoverTargets(kind, keys, primary, st.attempted, null, router.effectiveTags(st.processed))) {
-                if (st.fallbackDepth >= fallbackChains.maxFallbacks()) {
+                boolean repick = st.repick && next.group() != null && next.group().equals(from.group());
+                st.repick = false;
+                if (!repick && st.fallbackDepth >= fallbackChains.maxFallbacks()) {
                     break;
                 }
-                st.fallbackDepth++;
-                metrics.fallback(from.describe(), next.describe(), kind);
-                log.warn("LLMate fallback #{}: {} -> {} after {}", st.fallbackDepth, from.describe(),
-                        next.describe(), kind);
+                if (repick) {
+                    log.warn("LLMate re-pick: {} -> {} after {} (no wait)", from.describe(), next.describe(), kind);
+                } else {
+                    st.fallbackDepth++;
+                    metrics.fallback(from.describe(), next.describe(), kind);
+                    log.warn("LLMate fallback #{}: {} -> {} after {}", st.fallbackDepth, from.describe(),
+                            next.describe(), kind);
+                }
                 try {
                     response = callWithRetries(st, next);
                     served = next;
@@ -484,8 +598,80 @@ public class LlmGateway {
         result.setFallbackDepth(st.fallbackDepth);
         result.setRetries(st.retries);
         result.setAttempted(List.copyOf(st.attempted));
+        result.setCost(costOf(served, result));
+        result.setModelGroup(st.group);
+        result.setDurationMs(duration);
         metrics.served(served.describe(), st.fallbackDepth);
+        result.setCacheKey(cacheKey);
+        if (cacheKey != null && !cc.noStore()) {
+            responseCache.put(cacheKey, result, cc.ttl() != null ? cc.ttl() : props.getCache().getTtl());
+        }
         return result;
+    }
+
+    /** {@code default-on}: cached unless the request says otherwise; {@code default-off}: only when {@code cache.use=true}. */
+    private boolean cacheEnabledFor(com.llmate.cache.CacheControls cc) {
+        if ("default-off".equalsIgnoreCase(props.getCache().getMode())) {
+            return cc.use() == Boolean.TRUE;
+        }
+        return cc.use() != Boolean.FALSE;
+    }
+
+    /**
+     * A plain {@code provider/model} primary that is cooling down is not called when a healthy failover target
+     * exists: the call goes straight to the fallback chain (LiteLLM: cooled deployments are never picked).
+     * With no healthy target the primary is tried anyway (safety net). Returns the synthetic failure to fail over
+     * from, or null to call the primary.
+     */
+    private LlmException cooledPrimary(CallState st, ProviderResolution primary) {
+        if (primary.group() != null || !cooldowns.isCoolingDown(primary.describe())) {
+            return null;
+        }
+        Set<String> skip = new LinkedHashSet<>(st.attempted);
+        skip.add(primary.describe());
+        boolean healthy = failoverTargets(LlmFailureKind.INTERNAL_SERVER, st.keys, primary, skip, null,
+                router.effectiveTags(st.processed)).stream().anyMatch(r -> !cooldowns.isCoolingDown(r.describe()));
+        if (!healthy) {
+            return null;
+        }
+        log.warn("LLMate: {} is cooling down, going straight to its fallbacks", primary.describe());
+        st.attempted.add(primary.describe());
+        return new com.llmate.exception.LlmProviderException(primary.resolvedProvider(),
+                "cooling down, call skipped", 503, LlmFailureKind.INTERNAL_SERVER, null, null);
+    }
+
+    /** True when the group of {@code target} has another deployment not yet attempted and not cooling down. */
+    private boolean hasFreeSibling(ProviderResolution target, CallState st) {
+        return hasFreeSibling(target, st.attempted, router.effectiveTags(st.processed), null);
+    }
+
+    private boolean hasFreeSibling(ProviderResolution target, Set<String> attempted, Set<String> effectiveTags,
+            java.util.function.Predicate<ProviderResolution> usable) {
+        if (target.group() == null) {
+            return false;
+        }
+        return router.deployments().siblings(target, effectiveTags).stream()
+                .anyMatch(r -> !attempted.contains(r.describe()) && !cooldowns.isCoolingDown(r.describe())
+                        && (usable == null || usable.test(r)));
+    }
+
+    /** Input / output cost of {@code usage} at the price of the target behind a served-by value; null when unpriced. */
+    public CostCalculator.Cost costOfServed(String servedBy, com.llmate.model.LlmUsage usage) {
+        if (servedBy == null || usage == null) {
+            return null;
+        }
+        int slash = servedBy.indexOf('/');
+        if (slash < 0) {
+            return null;
+        }
+        var r = new ProviderResolution(null, servedBy.substring(0, slash), servedBy.substring(slash + 1));
+        return CostCalculator.of(router.deployments().price(r).orElse(null), usage);
+    }
+
+    /** Cost of a response from the price of the deployment / model that served it; null when unpriced. */
+    private Double costOf(ProviderResolution served, LlmChatResponse r) {
+        var c = CostCalculator.of(router.deployments().price(served).orElse(null), r.getUsage());
+        return c == null ? null : c.total();
     }
 
     /** Hard limits: refuse a saturated deployment before calling it (no retry, no cooldown; the chain moves on). */
@@ -522,7 +708,8 @@ public class LlmGateway {
         st.attempted.add(target.describe());
         LlmChatRequest routed = applyFallbackOverride(st, target, st.processed.withProviderAndModel(
                 target.resolvedProvider(), target.resolvedModel()));
-        contextWindow.check(routed, target.resolvedProvider(), target.resolvedModel());
+        contextWindow.check(routed, target.resolvedProvider(), target.resolvedModel(),
+                router.deployments().maxInputTokensOf(target));
         checkHardLimit(target);
         int retriesDone = 0;
         while (true) {
@@ -545,9 +732,15 @@ public class LlmGateway {
                 LlmException failure = classify(target.resolvedProvider(), ex);
                 metrics.failure(target.resolvedProvider(), failure.failureKind());
                 cooldowns.onFailure(target.describe(), failure);
-                int budget = st.retriesOverride != null ? st.retriesOverride
-                        : retryPolicy.budget(st.group, failure.failureKind());
+                int budget = retryBudget(st.retriesOverride, target, st.group, failure);
                 if (retriesDone < budget && retryPolicy.shouldRetry(failure, retryContext(st))) {
+                    if (hasFreeSibling(target, st)) {
+                        // LiteLLM Backoff::Immediate: another deployment of the group takes the retry, no sleep
+                        metrics.retry(target.resolvedProvider(), failure.failureKind());
+                        st.retries++;
+                        st.repick = true;
+                        throw failure;
+                    }
                     Duration wait = retryPolicy.backoff(failure, retriesDone, random);
                     log.warn("LLMate retry {}/{} on {} in {} ms after {}", retriesDone + 1, budget,
                             target.describe(), wait.toMillis(), failure.failureKind());
@@ -590,7 +783,12 @@ public class LlmGateway {
         CallState st = new CallState(processed, router.lookupKeys(processed, primary),
                 processed.getModel() != null ? processed.getModel() : primary.describe());
         StreamRun run = new StreamRun(st);
-        return run.attempt(primary, 0)
+        long started = System.currentTimeMillis();
+        Flux<LlmStreamChunk> flux = run.attempt(primary, 0);
+        if (includeRouting(processed)) {
+            flux = flux.concatWith(Flux.defer(() -> Flux.just(routingChunk(st, run, started))));
+        }
+        return flux
                 .doOnComplete(() -> logStreamDecision(st, primary, run.lastTarget, null))
                 .doOnError(e -> logStreamDecision(st, primary, null,
                         e instanceof LlmException le ? le : null));
@@ -605,6 +803,39 @@ public class LlmGateway {
         logDecision(st, primary, served, error);
     }
 
+    /** {@code providerOptions.include_routing=true}: end the stream with a routing summary event. */
+    boolean includeRouting(LlmChatRequest r) {
+        Object v = r == null || r.getProviderOptions() == null ? null : r.getProviderOptions().get("include_routing");
+        if (v == null) {
+            return props.getRouting().isExposeDecision();
+        }
+        return Boolean.TRUE.equals(v) || (v instanceof String s && Boolean.parseBoolean(s.trim()));
+    }
+
+    /**
+     * Last event of a stream (opt-in): the routing outcome that blocking calls send as headers, which a stream cannot
+     * because its headers go out before the serving target is known. Empty delta, under {@code providerOptions.routing}.
+     */
+    private LlmStreamChunk routingChunk(CallState st, StreamRun run, long started) {
+        ProviderResolution served = run.lastTarget;
+        Map<String, Object> routing = new java.util.LinkedHashMap<>();
+        routing.put("servedBy", served == null ? null : served.describe());
+        routing.put("modelGroup", st.group);
+        routing.put("attempted", List.copyOf(st.attempted));
+        routing.put("retries", st.retries);
+        routing.put("fallbackDepth", st.fallbackDepth);
+        routing.put("durationMs", System.currentTimeMillis() - started);
+        if (run.usage != null) {
+            routing.put("usage", Map.of("promptTokens", run.usage.getPromptTokens(),
+                    "completionTokens", run.usage.getCompletionTokens(), "totalTokens", run.usage.getTotalTokens()));
+            var c = served == null ? null : CostCalculator.of(router.deployments().price(served).orElse(null), run.usage);
+            routing.put("cost", c == null ? null : c.total());
+        }
+        return LlmStreamChunk.builder().deltaContent("").provider(served == null ? null : served.resolvedProvider())
+                .model(served == null ? null : served.resolvedModel())
+                .providerOptions(Map.of("routing", routing)).build();
+    }
+
     /** State and recursion of one streaming request. */
     private final class StreamRun {
         private final CallState st;
@@ -613,6 +844,8 @@ public class LlmGateway {
         private LlmException firstError;
         /** Target of the latest attempt: the one that served the stream when it completes. */
         volatile ProviderResolution lastTarget;
+        /** Usage reported by the final chunk of the serving target (null when the provider reports none). */
+        volatile com.llmate.model.LlmUsage usage;
 
         StreamRun(CallState st) {
             this.st = st;
@@ -632,7 +865,8 @@ public class LlmGateway {
                 }
                 LlmChatRequest routed = applyFallbackOverride(st, target, base.withProviderAndModel(
                         target.resolvedProvider(), target.resolvedModel()));
-                contextWindow.check(routed, target.resolvedProvider(), target.resolvedModel());
+                contextWindow.check(routed, target.resolvedProvider(), target.resolvedModel(),
+                router.deployments().maxInputTokensOf(target));
                 int attemptNo = st.attempts.getAndIncrement();
                 if (props.getTesting().isMocksEnabled()) {
                     Optional<LlmException> mock = MockFailures.forAttempt(routed, target.resolvedProvider(),
@@ -642,7 +876,7 @@ public class LlmGateway {
                     }
                 }
                 Flux<LlmStreamChunk> upstream = target.adapter().chatStream(routed);
-                Duration firstChunkLimit = streamTimeoutOverride(routed);
+                Duration firstChunkLimit = effectiveStreamTimeout(target, routed);
                 if (firstChunkLimit != null) {
                     // bounds the wait for the FIRST chunk only; later gaps are not limited
                     upstream = upstream.timeout(reactor.core.publisher.Mono.delay(firstChunkLimit),
@@ -650,6 +884,14 @@ public class LlmGateway {
                             .onErrorMap(java.util.concurrent.TimeoutException.class,
                                     e -> new com.llmate.exception.LlmProviderException(target.resolvedProvider(),
                                             "No stream chunk after " + firstChunkLimit.toMillis() + " ms", 408));
+                }
+                Duration idleLimit = effectiveStreamIdleTimeout(target, routed);
+                if (idleLimit != null) {
+                    // maximum silence between two chunks (also applies before the first one)
+                    upstream = upstream.timeout(idleLimit)
+                            .onErrorMap(java.util.concurrent.TimeoutException.class,
+                                    e -> new com.llmate.exception.LlmProviderException(target.resolvedProvider(),
+                                            "No stream chunk for " + idleLimit.toMillis() + " ms", 408));
                 }
                 var stats = router.deployments().stats();
                 String statKey = target.describe();
@@ -660,8 +902,25 @@ public class LlmGateway {
                             if (firstChunkMs[0] < 0) {
                                 firstChunkMs[0] = (System.nanoTime() - t0) / 1_000_000;
                             }
+                            if (c.getUsage() != null && c.getUsage().getTotalTokens() > 0) {
+                                // stream tokens count for tpm / usage-based routing and for the cost
+                                usage = c.getUsage();
+                                stats.addTokens(statKey, c.getUsage().getTotalTokens());
+                            }
                         })
-                        .doFinally(sig -> stats.end(statKey, firstChunkMs[0]));
+                        .doOnError(err -> {
+                            double pen = props.getRouting().getStrategyArgs().getOrDefault("timeout-penalty-ms", 60_000.0);
+                            if (pen > 0 && err instanceof LlmException pe
+                                    && pe.failureKind() == com.llmate.exception.LlmFailureKind.TIMEOUT) {
+                                firstChunkMs[0] = (long) pen;
+                            }
+                        })
+                        .doFinally(sig -> {
+                            stats.end(statKey, firstChunkMs[0]);
+                            if (sig == reactor.core.publisher.SignalType.ON_COMPLETE) {
+                                metrics.deploymentLatency(statKey, firstChunkMs[0], true);
+                            }
+                        });
                 return upstream.doOnComplete(() -> cooldowns.onSuccess(target.describe())).doOnNext(chunk -> {
                     String d = chunk.getDeltaContent();
                     if (d != null && !d.isEmpty()) {
@@ -682,15 +941,22 @@ public class LlmGateway {
             log.warn("Stream failure on {} ({}): {}", target.describe(), failure.failureKind(),
                     failure.getMessage());
 
+            boolean repick = false;
             if (!contentSent) {
-                int budget = st.retriesOverride != null ? st.retriesOverride
-                        : retryPolicy.budget(st.group, failure.failureKind());
+                int budget = retryBudget(st.retriesOverride, target, st.group, failure);
                 if (retriesDone < budget && retryPolicy.shouldRetry(failure, retryContext(st))) {
-                    Duration wait = retryPolicy.backoff(failure, retriesDone, random);
-                    metrics.retry(target.resolvedProvider(), failure.failureKind());
-                    metrics.retryWait(target.resolvedProvider(), failure.failureKind(), wait);
-                    st.retries++;
-                    return attempt(target, retriesDone + 1).delaySubscription(wait);
+                    if (hasFreeSibling(target, st)) {
+                        // LiteLLM Backoff::Immediate: a free sibling takes the retry at once (no wait, no fallback depth)
+                        metrics.retry(target.resolvedProvider(), failure.failureKind());
+                        st.retries++;
+                        repick = true;
+                    } else {
+                        Duration wait = retryPolicy.backoff(failure, retriesDone, random);
+                        metrics.retry(target.resolvedProvider(), failure.failureKind());
+                        metrics.retryWait(target.resolvedProvider(), failure.failureKind(), wait);
+                        st.retries++;
+                        return attempt(target, retriesDone + 1).delaySubscription(wait);
+                    }
                 }
             } else if (!props.getRouting().isMidStreamFallback()) {
                 return Flux.error(failure);
@@ -703,6 +969,11 @@ public class LlmGateway {
             }
             for (ProviderResolution nx : failoverTargets(firstError.failureKind(), st.keys, target,
                     st.attempted, null, router.effectiveTags(st.processed))) {
+                if (repick && nx.group() != null && nx.group().equals(target.group())) {
+                    log.warn("LLMate stream re-pick: {} -> {} after {} (no wait)", target.describe(), nx.describe(),
+                            failure.failureKind());
+                    return attempt(nx, 0);
+                }
                 if (st.fallbackDepth >= fallbackChains.maxFallbacks()) {
                     break;
                 }
@@ -735,6 +1006,13 @@ public class LlmGateway {
             return new ProviderResolution(a, a.providerId(), null);
         }
         ProviderResolution r = router.resolve(provider, model, tags);
+        if (!router.deployments().serves(r.resolvedProvider(), cap)) {
+            // the picked deployment excludes this endpoint: take the first sibling of the group that serves it
+            r = router.deployments().siblings(r, tags).stream()
+                    .filter(x -> router.deployments().serves(x.resolvedProvider(), cap)).findFirst()
+                    .orElseThrow(() -> new UnsupportedOperationException(
+                            "No deployment of the group serves endpoint " + cap));
+        }
         if (!r.adapter().supports(cap)) {
             throw new UnsupportedOperationException(
                     "Provider '" + r.resolvedProvider() + "' does not support " + cap);
@@ -751,7 +1029,12 @@ public class LlmGateway {
     }
 
     /** Result of a non-chat call with the routing facts that the HTTP layer exposes as headers. */
-    public record OpResult<R>(R value, String servedBy, int fallbackDepth, int retries, List<String> attempted) { }
+    public record OpResult<R>(R value, String servedBy, int fallbackDepth, int retries, List<String> attempted,
+            String group, long durationMs) {
+        public OpResult(R value, String servedBy, int fallbackDepth, int retries, List<String> attempted) {
+            this(value, servedBy, fallbackDepth, retries, attempted, null, 0);
+        }
+    }
 
     <R> OpResult<R> callOpMeta(LlmCapability cap, String provider, String model, java.util.function.Function<ProviderResolution, R> invoke) {
         return callOpMeta(cap, provider, model, null, null, invoke);
@@ -785,28 +1068,41 @@ public class LlmGateway {
         }
         String group = model != null && !model.isBlank() ? model : primary.describe();
         Set<String> attempted = new LinkedHashSet<>();
+        long opStart = System.currentTimeMillis();
         int fallbackDepth = 0;
         int[] retries = new int[1];
+        boolean[] repick = new boolean[1];
+        Set<String> effTags = router.effectiveTags(tags);
+        java.util.function.Predicate<ProviderResolution> usable =
+                r -> r.adapter().supports(cap) && router.deployments().serves(r.resolvedProvider(), cap);
         log.debug("LLMate {} -> {}", cap, primary.describe());
         try {
-            R v = opWithRetries(group, keys, attempted, primary, invoke, retries, override, limit);
+            R v = opWithRetries(group, keys, attempted, primary, invoke, retries, override, limit, effTags, usable, repick);
             logOpDecision(cap, group, keys, primary, attempted, primary.describe(), 0, retries[0], null);
-            return new OpResult<>(v, primary.describe(), 0, retries[0], List.copyOf(attempted));
+            return new OpResult<>(v, primary.describe(), 0, retries[0], List.copyOf(attempted), group,
+                    System.currentTimeMillis() - opStart);
         } catch (LlmException first) {
             ProviderResolution from = primary;
             for (ProviderResolution next : failoverTargets(first.failureKind(), keys, primary,
-                    attempted, r -> r.adapter().supports(cap), router.effectiveTags(tags))) {
-                if (fallbackDepth >= fallbackChains.maxFallbacks()) {
+                    attempted, usable, router.effectiveTags(tags))) {
+                boolean rp = repick[0] && next.group() != null && next.group().equals(from.group());
+                repick[0] = false;
+                if (!rp && fallbackDepth >= fallbackChains.maxFallbacks()) {
                     break;
                 }
-                fallbackDepth++;
-                metrics.fallback(from.describe(), next.describe(), first.failureKind());
-                log.warn("LLMate {} fallback #{}: {} -> {}", cap, fallbackDepth, from.describe(), next.describe());
+                if (rp) {
+                    log.warn("LLMate {} re-pick: {} -> {} (no wait)", cap, from.describe(), next.describe());
+                } else {
+                    fallbackDepth++;
+                    metrics.fallback(from.describe(), next.describe(), first.failureKind());
+                    log.warn("LLMate {} fallback #{}: {} -> {}", cap, fallbackDepth, from.describe(), next.describe());
+                }
                 try {
-                    R r = opWithRetries(group, keys, attempted, next, invoke, retries, override, limit);
+                    R r = opWithRetries(group, keys, attempted, next, invoke, retries, override, limit, effTags, usable, repick);
                     metrics.served(next.describe(), fallbackDepth);
                     logOpDecision(cap, group, keys, primary, attempted, next.describe(), fallbackDepth, retries[0], null);
-                    return new OpResult<>(r, next.describe(), fallbackDepth, retries[0], List.copyOf(attempted));
+                    return new OpResult<>(r, next.describe(), fallbackDepth, retries[0], List.copyOf(attempted), group,
+                            System.currentTimeMillis() - opStart);
                 } catch (LlmException hop) {
                     first.addSuppressed(hop);
                     from = next;
@@ -819,13 +1115,15 @@ public class LlmGateway {
 
     private <R> R opWithRetries(String group, List<String> keys, Set<String> attempted, ProviderResolution target,
             java.util.function.Function<ProviderResolution, R> invoke, int[] totalRetries, Integer override,
-            Duration limit) {
+            Duration limit, Set<String> effTags, java.util.function.Predicate<ProviderResolution> usable,
+            boolean[] repick) {
         attempted.add(target.describe());
         checkHardLimit(target);
         int retriesDone = 0;
         while (true) {
             try {
-                R r = measured(target, () -> withTimeout(target.resolvedProvider(), limit, () -> invoke.apply(target)));
+                Duration callLimit = limit != null ? limit : defaultTimeout(target);
+                R r = measured(target, () -> withTimeout(target.resolvedProvider(), callLimit, () -> invoke.apply(target)));
                 cooldowns.onSuccess(target.describe());
                 if (retriesDone == 0 && attempted.size() == 1) {
                     metrics.served(target.describe(), 0);
@@ -842,8 +1140,15 @@ public class LlmGateway {
                         fallbackChains.hasContextWindowChain(keys),
                         fallbackChains.hasContentPolicyChain(keys),
                         fallbackChains.hasRegularChain(keys));
-                int budget = override != null ? override : retryPolicy.budget(group, failure.failureKind());
+                int budget = retryBudget(override, target, group, failure);
                 if (retriesDone < budget && retryPolicy.shouldRetry(failure, ctx)) {
+                    if (hasFreeSibling(target, attempted, effTags, usable)) {
+                        // LiteLLM Backoff::Immediate: a free sibling takes the retry at once
+                        metrics.retry(target.resolvedProvider(), failure.failureKind());
+                        totalRetries[0]++;
+                        repick[0] = true;
+                        throw failure;
+                    }
                     Duration wait = retryPolicy.backoff(failure, retriesDone, random);
                     metrics.retry(target.resolvedProvider(), failure.failureKind());
                     metrics.retryWait(target.resolvedProvider(), failure.failureKind(), wait);
@@ -883,6 +1188,44 @@ public class LlmGateway {
 
     /** As above with routing tags (see {@code providerOptions.tags} on chat). */
     public OpResult<LlmEmbeddingResponse> embedWithMeta(LlmEmbeddingRequest request, Integer numRetries, Double timeout, Set<String> tags) {
+        if (embeddingCache == null || "default-off".equalsIgnoreCase(props.getCache().getMode())
+                || request.getInputs() == null || request.getInputs().isEmpty()) {
+            return embedUncached(request, numRetries, timeout, tags);
+        }
+        // per-element cache: upstream is called only for the inputs not cached, results are merged in order
+        List<String> inputs = request.getInputs();
+        List<String> keys = new ArrayList<>();
+        List<float[]> out = new ArrayList<>();
+        List<Integer> missing = new ArrayList<>();
+        for (int i = 0; i < inputs.size(); i++) {
+            String k = com.llmate.cache.CacheKeys.embeddingKey(request.getProvider(), request.getModel(),
+                    inputs.get(i), props.getCache().getNamespace());
+            keys.add(k);
+            Optional<float[]> hit = embeddingCache.get(k, null);
+            out.add(hit.orElse(null));
+            if (hit.isEmpty()) {
+                missing.add(i);
+            }
+            metrics.cache(hit.isPresent());
+        }
+        if (missing.isEmpty()) {
+            return new OpResult<>(new LlmEmbeddingResponse(request.getProvider(), request.getModel(), out,
+                    LlmUsage.empty()), "cache", 0, 0, List.of());
+        }
+        LlmEmbeddingRequest sub = new LlmEmbeddingRequest(request.getProvider(), request.getModel(),
+                missing.stream().map(inputs::get).toList(), request.getTenantId());
+        OpResult<LlmEmbeddingResponse> r = embedUncached(sub, numRetries, timeout, tags);
+        List<float[]> got = r.value().getEmbeddings();
+        for (int j = 0; j < missing.size() && j < got.size(); j++) {
+            out.set(missing.get(j), got.get(j));
+            embeddingCache.put(keys.get(missing.get(j)), got.get(j), props.getCache().getTtl());
+        }
+        LlmEmbeddingResponse merged = new LlmEmbeddingResponse(r.value().getProvider(), r.value().getModel(), out,
+                r.value().getUsage());
+        return new OpResult<>(merged, r.servedBy(), r.fallbackDepth(), r.retries(), r.attempted(), r.group(), r.durationMs());
+    }
+
+    private OpResult<LlmEmbeddingResponse> embedUncached(LlmEmbeddingRequest request, Integer numRetries, Double timeout, Set<String> tags) {
         return callOpMeta(LlmCapability.EMBEDDINGS, request.getProvider(), request.getModel(), numRetries, timeout, tags, r -> {
             if (request.getModel() == null || request.getModel().isBlank()) {
                 // legacy behaviour: a provider alone resolves to that provider's default model

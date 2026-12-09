@@ -98,6 +98,17 @@ public class LlmRouter {
     }
 
     public ProviderResolution resolve(LlmChatRequest request) {
+        ProviderResolution r = resolveUnfiltered(request);
+        if (deployments.serves(r.resolvedProvider(), com.llmate.model.LlmCapability.CHAT)) {
+            return r;
+        }
+        // the pick excludes chat in its supported-endpoints: first sibling of the group that serves chat
+        return deployments.siblings(r, effectiveTags(request)).stream()
+                .filter(x -> deployments.serves(x.resolvedProvider(), com.llmate.model.LlmCapability.CHAT))
+                .findFirst().orElse(r);
+    }
+
+    private ProviderResolution resolveUnfiltered(LlmChatRequest request) {
         SelectionStrategy override = requestStrategy(request);
         Set<String> tags = effectiveTags(request);
         Map<String, Double> weights = requestWeights(request);
@@ -308,7 +319,7 @@ public class LlmRouter {
 
         // ── Step 0b: named alias (before any guessing, so an alias can never be hijacked) ──
         if (provider == null && model != null) {
-            String target = findAlias(routing.getAliases(), requestedModel);
+            String target = findAlias(routing.effectiveAliases(), requestedModel);
             if (target != null && target.contains("/")) {
                 String[] parts = target.split("/", 2);
                 provider = parts[0].toLowerCase(Locale.ROOT);
@@ -398,7 +409,7 @@ public class LlmRouter {
             return group;
         }
         if (!target.contains("/")) {
-            String alias = findAlias(props.getRouting().getAliases(), target);
+            String alias = findAlias(props.getRouting().effectiveAliases(), target);
             if (alias != null) {
                 target = alias;
             } else {

@@ -16,32 +16,68 @@ public final class ContextWindowCheck {
 
     private final Map<String, Integer> windows;
     private final double tolerance;
+    private final ModelCatalog catalog;
 
     public ContextWindowCheck(Map<String, Integer> windows, double tolerance) {
-        this.windows = windows != null ? windows : Map.of();
-        this.tolerance = tolerance;
+        this(windows, tolerance, ModelCatalog.empty());
     }
 
+    public ContextWindowCheck(Map<String, Integer> windows, double tolerance, ModelCatalog catalog) {
+        this.windows = windows != null ? windows : Map.of();
+        this.tolerance = tolerance;
+        this.catalog = catalog != null ? catalog : ModelCatalog.empty();
+    }
+
+    /**
+     * Token estimate without a tokenizer: ASCII text counts chars / 4, every non-ASCII code point (CJK, emoji,
+     * accents-heavy scripts) counts one token, plus the chat framing OpenAI-family models add (4 per message,
+     * 3 to prime the reply). Still an estimate: callers apply the tolerance factor.
+     */
     public static int estimateTokens(LlmChatRequest r) {
-        long chars = 0;
+        long ascii = 0;
+        long other = 0;
+        long messages = 0;
         for (LlmMessage m : r.getMessages()) {
-            chars += m.getContent() != null ? m.getContent().length() : 0;
+            messages++;
+            String c = m.getContent();
+            if (c == null) {
+                continue;
+            }
+            for (int i = 0; i < c.length(); ) {
+                int cp = c.codePointAt(i);
+                i += Character.charCount(cp);
+                if (cp < 128) {
+                    ascii++;
+                } else {
+                    other++;
+                }
+            }
         }
-        return (int) Math.min(Integer.MAX_VALUE, chars / 4);
+        long framing = messages > 0 ? messages * 4 + 3 : 0;
+        return (int) Math.min(Integer.MAX_VALUE, ascii / 4 + other + framing);
     }
 
     /** Window of the target, from {@code provider/model} first then the bare model; null if unknown. */
     Integer windowOf(String provider, String model) {
         Integer w = windows.get(provider + "/" + model);
-        return w != null ? w : windows.get(model);
+        if (w == null) {
+            w = windows.get(model);
+        }
+        return w != null ? w : catalog.find(provider, model).map(ModelCatalog.Info::maxInputTokens).orElse(null);
     }
 
     /** @throws LlmProviderException CONTEXT_WINDOW_EXCEEDED when the prompt cannot fit */
     public void check(LlmChatRequest routed, String provider, String model) {
-        if (tolerance <= 0 || windows.isEmpty() || model == null) {
+        check(routed, provider, model, null);
+    }
+
+    /** As above; {@code deploymentWindow} (nullable, the deployment's own {@code max-input-tokens}) wins over every table. */
+    public void check(LlmChatRequest routed, String provider, String model, Integer deploymentWindow) {
+        if (tolerance <= 0 || model == null
+                || (deploymentWindow == null && windows.isEmpty() && catalog.size() == 0)) {
             return;
         }
-        Integer window = windowOf(provider, model);
+        Integer window = deploymentWindow != null ? deploymentWindow : windowOf(provider, model);
         if (window == null || window <= 0) {
             return;
         }

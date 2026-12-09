@@ -151,6 +151,7 @@ public class AnthropicProviderAdapter implements LlmProviderAdapter {
                             .model(request.getModel())
                             .deltaContent(delta)
                             .finished(done)
+                            .usage(com.llmate.provider.StreamUsage.of(chunk))
                             .build();
                 })
                 .onErrorMap(this::mapException);

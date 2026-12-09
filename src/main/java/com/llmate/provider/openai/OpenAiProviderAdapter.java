@@ -192,6 +192,7 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
                             .model(request.getModel())
                             .deltaContent(delta)
                             .finished(done)
+                            .usage(com.llmate.provider.StreamUsage.of(chunk))
                             .build();
                 })
                 .onErrorMap(ex -> mapException(providerId(), ex));

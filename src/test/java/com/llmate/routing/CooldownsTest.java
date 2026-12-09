@@ -3,6 +3,7 @@ package com.llmate.routing;
 import com.llmate.exception.LlmException;
 import com.llmate.exception.LlmFailureKind;
 import com.llmate.exception.LlmProviderException;
+import com.llmate.model.LlmChatRequest;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -38,6 +39,62 @@ class CooldownsTest {
         assertThat(c.isCoolingDown("anthropic/c")).isTrue();
         now.addAndGet(5001);
         assertThat(c.isCoolingDown("anthropic/c")).isFalse();
+    }
+
+    @Test
+    void routingListenersSeeCooldownsAndFailuresAndABrokenListenerIsIgnored() {
+        RoutingMetrics m = RoutingMetrics.none();
+        List<String> events = new java.util.ArrayList<>();
+        m.addListener(new RoutingListener() {
+            @Override public void onCooldown(String t, Duration d, LlmFailureKind k) { throw new IllegalStateException("boom"); }
+        });
+        m.addListener(new RoutingListener() {
+            @Override public void onCooldown(String t, Duration d, LlmFailureKind k) { events.add("cool:" + t + ":" + k.configKey()); }
+            @Override public void onFailure(String t, LlmFailureKind k) { events.add("fail:" + t); }
+        });
+        var props = new com.llmate.config.LlmateProperties();
+        props.getRouting().getCooldown().setEnabled(true);
+        Cooldowns c = new Cooldowns(props);
+        c.setCooldownListener(m::cooldown);
+        c.onFailure("a/m", err(429, LlmFailureKind.RATE_LIMIT));
+        m.failure("a/m", LlmFailureKind.RATE_LIMIT);
+        assertThat(events).containsExactly("cool:a/m:" + LlmFailureKind.RATE_LIMIT.configKey(), "fail:a/m");
+    }
+
+    @Test
+    void deploymentLatencyAndCooldownMetersAreRecorded() {
+        var reg = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        var beans = new org.springframework.beans.factory.support.StaticListableBeanFactory(java.util.Map.of("r", reg));
+        RoutingMetrics m = new RoutingMetrics(beans.getBeanProvider(io.micrometer.core.instrument.MeterRegistry.class));
+        m.deploymentLatency("a/m", 120, false);
+        m.deploymentLatency("a/m", 30, true);
+        m.cooldown("a/m", Duration.ofSeconds(5), LlmFailureKind.RATE_LIMIT);
+        assertThat(reg.get("llmate.router.deployment.latency").tag("target", "a/m").timer().count()).isEqualTo(1);
+        assertThat(reg.get("llmate.router.deployment.ttft").timer().totalTime(java.util.concurrent.TimeUnit.MILLISECONDS)).isEqualTo(30.0);
+        assertThat(reg.get("llmate.router.cooldowns").counter().count()).isEqualTo(1.0);
+    }
+
+    @Test
+    void cooledPlainPrimaryIsSkippedForItsFallbackChain() {
+        FakeAdapter openai = new FakeAdapter("openai").thenOk("x");
+        FakeAdapter anthropic = new FakeAdapter("anthropic").thenOk("y");
+        Rig r = rig(openai, anthropic);
+        r.gateway.cooldowns().onFailure("openai/gpt-4o", err(429, LlmFailureKind.RATE_LIMIT));
+        var res = r.gateway.chat(LlmChatRequest.builder().provider("openai").model("gpt-4o").userMessage("hi").build());
+        assertThat(openai.calls).isEmpty();
+        assertThat(res.getServedBy()).isEqualTo("anthropic/c");
+        assertThat(res.getFallbackDepth()).isEqualTo(1);
+    }
+
+    @Test
+    void cooledPrimaryWithNoHealthyFallbackIsStillTried() {
+        FakeAdapter openai = new FakeAdapter("openai").thenOk("x");
+        FakeAdapter anthropic = new FakeAdapter("anthropic").thenOk("y");
+        Rig r = rig(openai, anthropic);
+        r.gateway.cooldowns().onFailure("openai/gpt-4o", err(429, LlmFailureKind.RATE_LIMIT));
+        r.gateway.cooldowns().onFailure("anthropic/c", err(429, LlmFailureKind.RATE_LIMIT));
+        var res = r.gateway.chat(LlmChatRequest.builder().provider("openai").model("gpt-4o").userMessage("hi").build());
+        assertThat(res.getServedBy()).isEqualTo("openai/gpt-4o");
     }
 
     @Test
@@ -92,7 +149,7 @@ class CooldownsTest {
     }
 
     @Test
-    void coolingFallbackIsSkippedWhenAHealthyOneExistsAndThePrimaryIsNeverSkipped() {
+    void coolingFallbackIsSkippedWhenAHealthyOneExistsAndACooledPrimaryIsSkippedToo() {
         FakeAdapter openai = new FakeAdapter("openai").thenFail(err(500, LlmFailureKind.INTERNAL_SERVER));
         FakeAdapter anthropic = new FakeAdapter("anthropic").thenOk("y");
         FakeAdapter mistral = new FakeAdapter("mistral").thenOk("z");
@@ -104,11 +161,11 @@ class CooldownsTest {
         r.gateway.cooldowns().onFailure("anthropic/c", err(429, LlmFailureKind.RATE_LIMIT));
         assertThat(r.gateway.chat(request("openai", "m")).getServedBy()).isEqualTo("mistral/d");
         assertThat(anthropic.calls).isEmpty();
-        // the primary itself is cooling but still called (single-candidate protection)
+        // the primary itself is cooling and a healthy fallback exists: it is not called (4.2)
         openai.thenOk("ok");
         r.gateway.cooldowns().onFailure("openai/m", err(429, LlmFailureKind.RATE_LIMIT));
-        r.gateway.chat(request("openai", "m"));
-        assertThat(openai.calls).hasSize(2);
+        assertThat(r.gateway.chat(request("openai", "m")).getServedBy()).isEqualTo("mistral/d");
+        assertThat(openai.calls).hasSize(1);
     }
 
     @Test
@@ -137,6 +194,20 @@ class CooldownsTest {
     }
 
     @Test
+    void healthResultsAreStoredAndSkippedIdsAreNotProbed() {
+        FakeAdapter openai = new FakeAdapter("openai").thenOk("x");
+        FakeAdapter ollama = new FakeAdapter("ollama").thenOk("y");
+        ollama.available = false;
+        Rig r = new Rig().configure(p -> p.getRouting().getHealthCheck().setEnabled(true)).build(openai, ollama);
+        HealthChecker hc = new HealthChecker(r.registry, r.gateway.cooldowns(), r.props, id -> id.equals("openai"));
+        hc.runOnce();
+        assertThat(hc.results()).extracting(HealthChecker.Result::id).containsExactly("ollama");
+        assertThat(hc.results().get(0).healthy()).isFalse();
+        assertThat(hc.results().get(0).error()).isNotNull();
+        assertThat(hc.results().get(0).checkedAtMillis()).isPositive();
+    }
+
+    @Test
     void withHealthChecksTheFallbackListUsesTheStoredResultNotAProbe() {
         FakeAdapter openai = new FakeAdapter("openai").thenOk("x");
         FakeAdapter ollama = new FakeAdapter("ollama").thenOk("y");
@@ -151,6 +222,18 @@ class CooldownsTest {
         assertThat(r.router.resolveFallbacks()).extracting(ProviderResolution::describe).containsExactly("ollama/llama3.2");
         new HealthChecker(r.registry, r.gateway.cooldowns(), r.props).runOnce();
         assertThat(r.router.resolveFallbacks()).isEmpty();
+    }
+
+    @Test
+    void statusAvailabilityUsesTheStoredResultWhenHealthChecksAreOn() {
+        FakeAdapter ollama = new FakeAdapter("ollama").thenOk("y");
+        ollama.available = false;
+        Rig on = new Rig().configure(p -> p.getRouting().getHealthCheck().setEnabled(true)).build(ollama);
+        assertThat(on.gateway.cooldowns().isAvailable(ollama)).isTrue();   // no check yet: stored state is healthy
+        new HealthChecker(on.registry, on.gateway.cooldowns(), on.props).runOnce();
+        assertThat(on.gateway.cooldowns().isAvailable(ollama)).isFalse();
+        Rig off = new Rig().build(ollama);
+        assertThat(off.gateway.cooldowns().isAvailable(ollama)).isFalse(); // probe, as before
     }
 
     @Test

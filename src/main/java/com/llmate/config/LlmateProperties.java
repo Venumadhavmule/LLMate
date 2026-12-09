@@ -44,6 +44,7 @@ public class LlmateProperties {
     private final RoutingConfig routing = new RoutingConfig();
     private final ResilienceConfig resilience = new ResilienceConfig();
     private final TestingConfig testing = new TestingConfig();
+    private final CacheConfig cache = new CacheConfig();
     private List<ModelEntry> modelList = new ArrayList<>();
 
     public List<ModelEntry> getModelList() {
@@ -107,12 +108,75 @@ public class LlmateProperties {
         public void setCostPerMillionTokens(Double v) { this.costPerMillionTokens = v; }
         public java.time.Duration getCooldownTime() { return cooldownTime; }
         public void setCooldownTime(java.time.Duration v) { this.cooldownTime = v; }
+        /** Per-deployment call timeout / first-chunk timeout (LiteLLM {@code litellm_params.timeout}, {@code stream_timeout}); request values win. */
+        private java.time.Duration timeout;
+        private java.time.Duration streamTimeout;
+        public java.time.Duration getTimeout() { return timeout; }
+        public void setTimeout(java.time.Duration v) { this.timeout = v; }
+        public java.time.Duration getStreamTimeout() { return streamTimeout; }
+        public void setStreamTimeout(java.time.Duration v) { this.streamTimeout = v; }
+        /** Maximum gap between two stream chunks on this deployment (LiteLLM {@code stream_idle_timeout}); request value wins. */
+        private java.time.Duration streamIdleTimeout;
+        public java.time.Duration getStreamIdleTimeout() { return streamIdleTimeout; }
+        public void setStreamIdleTimeout(java.time.Duration v) { this.streamIdleTimeout = v; }
+        /** Context window of this deployment, overriding the catalogue (LiteLLM {@code model_info.max_input_tokens}). */
+        private Integer maxInputTokens;
+        /** Catalogue key ({@code provider/model} or bare model) describing this deployment when its upstream model name is private. */
+        private String modelInfoKey;
+        /** Endpoints this deployment serves (LiteLLM {@code supported_endpoints}): chat, embeddings, image, transcription, tts, moderation. Empty = all. */
+        private java.util.Set<String> supportedEndpoints = new java.util.LinkedHashSet<>();
+        public java.util.Set<String> getSupportedEndpoints() { return supportedEndpoints; }
+        public void setSupportedEndpoints(java.util.Set<String> v) { this.supportedEndpoints = v; }
+        /** {@code false}: never probe this deployment in the background health check (LiteLLM {@code health_check: false}). */
+        private Boolean healthCheck;
+        public Boolean getHealthCheck() { return healthCheck; }
+        public void setHealthCheck(Boolean v) { this.healthCheck = v; }
+        public Integer getMaxInputTokens() { return maxInputTokens; }
+        public void setMaxInputTokens(Integer v) { this.maxInputTokens = v; }
+        public String getModelInfoKey() { return modelInfoKey; }
+        public void setModelInfoKey(String v) { this.modelInfoKey = v; }
+        /** Per-deployment retry budget (LiteLLM {@code litellm_params.num_retries}); request value wins, else this, else the router policy. */
+        private Integer numRetries;
+        public Integer getNumRetries() { return numRetries; }
+        public void setNumRetries(Integer v) { this.numRetries = v; }
+        /** Separate prices per million tokens (LiteLLM {@code input_cost_per_token} x 1e6); win over {@code cost-per-million-tokens} and the catalogue for the response cost. */
+        private Double inputCostPerMillion;
+        private Double outputCostPerMillion;
+        public Double getInputCostPerMillion() { return inputCostPerMillion; }
+        public void setInputCostPerMillion(Double v) { this.inputCostPerMillion = v; }
+        public Double getOutputCostPerMillion() { return outputCostPerMillion; }
+        public void setOutputCostPerMillion(Double v) { this.outputCostPerMillion = v; }
         public int getMaxParallelRequests() { return maxParallelRequests; }
         public void setMaxParallelRequests(int v) { this.maxParallelRequests = v; }
     }
 
     public ProvidersConfig getProviders() {
         return providers;
+    }
+
+    public CacheConfig getCache() {
+        return cache;
+    }
+
+    /** Response cache (LiteLLM {@code cache_params}); off by default. */
+    public static class CacheConfig {
+        private boolean enabled;
+        /** {@code default-on}: cache every chat call unless {@code cache.no-cache}; {@code default-off}: only with {@code cache.use=true}. */
+        private String mode = "default-on";
+        private java.time.Duration ttl = java.time.Duration.ofMinutes(10);
+        private String namespace;
+        private int maxEntries = 1000;
+
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean v) { this.enabled = v; }
+        public String getMode() { return mode; }
+        public void setMode(String v) { this.mode = v; }
+        public java.time.Duration getTtl() { return ttl; }
+        public void setTtl(java.time.Duration v) { this.ttl = v; }
+        public String getNamespace() { return namespace; }
+        public void setNamespace(String v) { this.namespace = v; }
+        public int getMaxEntries() { return maxEntries; }
+        public void setMaxEntries(int v) { this.maxEntries = v; }
     }
 
     public RoutingConfig getRouting() {
@@ -214,6 +278,10 @@ public class LlmateProperties {
          * (the partial text is passed to the next target as an assistant prefix).
          */
         private boolean midStreamFallback = false;
+        /** Add the {@code routing} object (served-by, attempts, retries, depth, duration, cost) to every {@code /chat} response, not only when {@code providerOptions.include_routing=true}. */
+        private boolean exposeDecision = false;
+        public boolean isExposeDecision() { return exposeDecision; }
+        public void setExposeDecision(boolean v) { this.exposeDecision = v; }
         /**
          * Context window (max input tokens) per model, keyed by bare model name or {@code provider/model}.
          * A request whose estimated prompt size is far above the window is not sent (pre-call check).
@@ -221,6 +289,29 @@ public class LlmateProperties {
         private Map<String, Integer> maxInputTokens = new HashMap<>();
         /** The estimate is chars/4, so only a prompt above window x tolerance is rejected. 0 disables the check. */
         private double contextWindowTolerance = 2.0;
+        /**
+         * Model catalog (context windows, prices, capabilities). On by default with the bundled catalog;
+         * {@code model-catalog-file} overlays a file in the compact form or LiteLLM's
+         * {@code model_prices_and_context_window.json}. Explicit {@code max-input-tokens} entries still win.
+         */
+        private boolean modelCatalogEnabled = true;
+        private String modelCatalogFile;
+        public boolean isModelCatalogEnabled() { return modelCatalogEnabled; }
+        public void setModelCatalogEnabled(boolean v) { this.modelCatalogEnabled = v; }
+        public String getModelCatalogFile() { return modelCatalogFile; }
+        public void setModelCatalogFile(String v) { this.modelCatalogFile = v; }
+        /** Router-wide default timeout of one call (LiteLLM {@code router_settings.timeout}); null = adapter's own. Request and deployment values win. */
+        private java.time.Duration timeout;
+        /** Router-wide default wait for the first chunk of a stream (LiteLLM {@code stream_timeout}); null = none. */
+        private java.time.Duration streamTimeout;
+        /** Router-wide default maximum gap between two stream chunks; null = none. */
+        private java.time.Duration streamIdleTimeout;
+        public java.time.Duration getStreamIdleTimeout() { return streamIdleTimeout; }
+        public void setStreamIdleTimeout(java.time.Duration v) { this.streamIdleTimeout = v; }
+        public java.time.Duration getTimeout() { return timeout; }
+        public void setTimeout(java.time.Duration v) { this.timeout = v; }
+        public java.time.Duration getStreamTimeout() { return streamTimeout; }
+        public void setStreamTimeout(java.time.Duration v) { this.streamTimeout = v; }
         /** Retry policy (see {@link RetryConfig}). */
         private RetryConfig retry = new RetryConfig();
         /** Cooldown of failing fallback targets (see {@link CooldownConfig}). */
@@ -263,11 +354,30 @@ public class LlmateProperties {
         /** Deployment selection inside a model group: simple-shuffle (default), least-busy, latency-based-routing. */
         private String strategy = "simple-shuffle";
 
+        /** Strategy arguments (LiteLLM {@code routing_strategy_args}); supported: {@code latency-buffer} (e.g. 0.1). */
+        private Map<String, Double> strategyArgs = new java.util.LinkedHashMap<>();
+        public Map<String, Double> getStrategyArgs() { return strategyArgs; }
+        public void setStrategyArgs(Map<String, Double> v) { this.strategyArgs = v; }
+
         /**
          * When true, an invalid {@code llmate.model-list} entry is skipped with a WARN instead of stopping startup
          * (LiteLLM {@code ignore_invalid_deployments}). Default ids count only the entries that got that far.
          */
         private boolean ignoreInvalidDeployments = false;
+
+        /**
+         * When true, startup fails if one upstream (provider type, base URL, model, key) is declared in two model groups with
+         * different rpm / tpm / max-parallel-requests, since each group would count its own usage (LiteLLM
+         * {@code enable_cross_model_group_collision_check}). Default false: a WARN.
+         */
+        private boolean crossGroupCollisionCheck = false;
+
+        /** Sibling failover inside one order tier picks the next deployment by weight instead of list order (LiteLLM {@code enable_weighted_failover}). */
+        private boolean weightedFailover = false;
+        public boolean isWeightedFailover() { return weightedFailover; }
+        public void setWeightedFailover(boolean v) { this.weightedFailover = v; }
+        public boolean isCrossGroupCollisionCheck() { return crossGroupCollisionCheck; }
+        public void setCrossGroupCollisionCheck(boolean v) { this.crossGroupCollisionCheck = v; }
 
         /**
          * Per-target request overrides for fallback hops (LiteLLM dict fallback targets such as
@@ -314,6 +424,24 @@ public class LlmateProperties {
         public void setIgnoreInvalidDeployments(boolean v) { this.ignoreInvalidDeployments = v; }
 
         /** Per-group override of {@link #strategy} (LiteLLM routing-group scope), keyed by group name. */
+        /** Routing groups (LiteLLM {@code routing_groups}): a callable name over the deployments of several model groups. */
+        private java.util.List<RoutingGroup> routingGroups = new java.util.ArrayList<>();
+        public java.util.List<RoutingGroup> getRoutingGroups() { return routingGroups; }
+        public void setRoutingGroups(java.util.List<RoutingGroup> v) { this.routingGroups = v; }
+
+        public static class RoutingGroup {
+            private String name;
+            private java.util.List<String> members = new java.util.ArrayList<>();
+            /** True: member i (list order) gets {@code order} i+1, so lower members are tried first and fall back to later ones. */
+            private boolean priorityMode;
+            public String getName() { return name; }
+            public void setName(String v) { this.name = v; }
+            public java.util.List<String> getMembers() { return members; }
+            public void setMembers(java.util.List<String> v) { this.members = v; }
+            public boolean isPriorityMode() { return priorityMode; }
+            public void setPriorityMode(boolean v) { this.priorityMode = v; }
+        }
+
         private Map<String, String> groupStrategy = new java.util.LinkedHashMap<>();
         public Map<String, String> getGroupStrategy() { return groupStrategy; }
         public void setGroupStrategy(Map<String, String> v) { this.groupStrategy = v; }
@@ -369,6 +497,49 @@ public class LlmateProperties {
 
         public void setAliases(Map<String, String> v) {
             this.aliases = v;
+        }
+
+        /** Alias objects (LiteLLM {@code model_group_alias} with {@code hidden}); an entry here wins over {@link #aliases}. */
+        private Map<String, AliasEntry> aliasConfig = new HashMap<>();
+
+        public Map<String, AliasEntry> getAliasConfig() {
+            return aliasConfig;
+        }
+
+        public void setAliasConfig(Map<String, AliasEntry> v) {
+            this.aliasConfig = v;
+        }
+
+        /** All aliases: plain map plus alias-config targets. */
+        public Map<String, String> effectiveAliases() {
+            Map<String, String> m = new HashMap<>(aliases);
+            aliasConfig.forEach((k, v) -> {
+                if (v.getTarget() != null && !v.getTarget().isBlank()) {
+                    m.put(k, v.getTarget());
+                }
+            });
+            return m;
+        }
+
+        /** Aliases to list in /models: effective ones without the hidden ones. */
+        public Map<String, String> visibleAliases() {
+            Map<String, String> m = new java.util.TreeMap<>(effectiveAliases());
+            aliasConfig.forEach((k, v) -> {
+                if (v.isHidden()) {
+                    m.remove(k);
+                }
+            });
+            return m;
+        }
+
+        public static class AliasEntry {
+            private String target;
+            private boolean hidden;
+
+            public String getTarget() { return target; }
+            public void setTarget(String v) { this.target = v; }
+            public boolean isHidden() { return hidden; }
+            public void setHidden(boolean v) { this.hidden = v; }
         }
 
         public List<String> getFallbacks() {

@@ -96,6 +96,50 @@ class LlmGatewayCallLoopTest {
     }
 
     @Test
+    void streamIdleTimeoutCutsAStreamThatGoesSilentAfterContent() {
+        FakeAdapter a = new FakeAdapter("openai").thenStream(() -> Flux.concat(
+                Flux.just(LlmStreamChunk.token("s", "openai", "m", "partial")), Flux.<LlmStreamChunk>never()));
+        Rig r = rig(a);
+        LlmChatRequest req = LlmChatRequest.builder().provider("openai").model("gpt-4o").userMessage("hi")
+                .providerOptions(Map.of("stream_idle_timeout", 0.1)).build();
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> r.gateway.chatStream(req).collectList().block(Duration.ofSeconds(5)))
+                .hasMessageContaining("No stream chunk for");
+        assertThat(LlmGateway.streamIdleTimeoutOverride(req)).isEqualTo(Duration.ofMillis(100));
+    }
+
+    @Test
+    void streamTimeoutRecordsAPenaltyLatencySample() {
+        FakeAdapter a = new FakeAdapter("openai").thenStream(() -> Flux.<LlmStreamChunk>never());
+        Rig r = new Rig().configure(p -> {
+            p.getRouting().setDefaultProvider("openai");
+            p.getRouting().setDefaultModel("m");
+            p.getRouting().setStreamTimeout(Duration.ofMillis(100));
+            p.getRouting().getRetry().setNumRetries(0);
+            p.getRouting().getStrategyArgs().put("timeout-penalty-ms", 30000.0);
+        }).build(a);
+        LlmChatRequest req = LlmChatRequest.builder().provider("openai").model("gpt-4o").userMessage("hi").build();
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> r.gateway.chatStream(req).collectList().block(Duration.ofSeconds(5)));
+        assertThat(r.router.deployments().stats().latency("openai/gpt-4o")).isEqualTo(30000.0);
+    }
+
+    @Test
+    void routerDefaultStreamIdleTimeoutCutsASilentStream() {
+        FakeAdapter a = new FakeAdapter("openai").thenStream(() -> Flux.concat(
+                Flux.just(LlmStreamChunk.token("s", "openai", "m", "partial")), Flux.<LlmStreamChunk>never()));
+        Rig r = new Rig().configure(p -> {
+            p.getRouting().setDefaultProvider("openai");
+            p.getRouting().setDefaultModel("m");
+            p.getRouting().setStreamIdleTimeout(Duration.ofMillis(100));
+        }).build(a);
+        LlmChatRequest req = LlmChatRequest.builder().provider("openai").model("gpt-4o").userMessage("hi").build();
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> r.gateway.chatStream(req).collectList().block(Duration.ofSeconds(5)))
+                .hasMessageContaining("No stream chunk for");
+    }
+
+    @Test
     void streamTimeoutOptionFallsBackToTimeout() {
         LlmChatRequest t = LlmChatRequest.builder().userMessage("x").providerOptions(Map.of("timeout", 3)).build();
         LlmChatRequest s = LlmChatRequest.builder().userMessage("x")

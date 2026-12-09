@@ -22,6 +22,13 @@ public final class RouterTestSupportAccess {
         return of(new RouterTestSupport.FakeAdapter(id).thenOk(text));
     }
 
+    /** As {@link #scripted} with the response cache enabled. */
+    public static Fixture scriptedCached(String id, String text) {
+        var a = new RouterTestSupport.FakeAdapter(id).thenOk(text);
+        var rig = new RouterTestSupport.Rig().configure(p -> p.getCache().setEnabled(true)).build(a);
+        return new Fixture(rig.gateway, rig.registry, rig.props, rig.router, a);
+    }
+
     public static Fixture failing(String id, LlmException e) {
         return of(new RouterTestSupport.FakeAdapter(id).thenFail(e));
     }

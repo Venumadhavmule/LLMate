@@ -78,6 +78,18 @@ class LlmRouterTest {
     }
 
     @Test
+    void aliasConfigResolvesAndHiddenAliasesAreNotListed() {
+        Rig r = rig(new FakeAdapter("openai"), new FakeAdapter("ollama"));
+        var cfg = new com.llmate.config.LlmateProperties.RoutingConfig.AliasEntry();
+        cfg.setTarget("ollama/llama3.2");
+        cfg.setHidden(true);
+        r.props.getRouting().getAliasConfig().put("secret", cfg);
+        r.props.getRouting().getAliases().put("local", "ollama/llama3.2");
+        assertThat(r.router.resolveTarget("secret")).get().extracting(ProviderResolution::describe).isEqualTo("ollama/llama3.2");
+        assertThat(r.props.getRouting().visibleAliases()).containsOnlyKeys("local");
+    }
+
+    @Test
     void explainReportsResolutionAndChains() {
         Rig r = rig(new FakeAdapter("openai"), new FakeAdapter("ollama"));
         r.props.getRouting().getFallbackChains().put("gpt-4o", List.of("ollama/llama3.2"));

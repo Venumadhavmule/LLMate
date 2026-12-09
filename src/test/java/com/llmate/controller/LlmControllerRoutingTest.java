@@ -38,6 +38,50 @@ class LlmControllerRoutingTest {
     }
 
     @Test
+    void routingObjectOnlyWhenAsked() throws Exception {
+        var f = RouterTestSupportAccess.scripted("a", "hello");
+        mvc(f).perform(post("/api/v1/chat").contentType(MediaType.APPLICATION_JSON).content(CHAT))
+                .andExpect(jsonPath("$.routing").doesNotExist());
+        String asked = "{\"provider\":\"a\",\"model\":\"m\",\"providerOptions\":{\"include_routing\":true},"
+                + "\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}";
+        mvc(f).perform(post("/api/v1/chat").contentType(MediaType.APPLICATION_JSON).content(asked))
+                .andExpect(jsonPath("$.routing.servedBy").value("a/m"))
+                .andExpect(jsonPath("$.routing.retries").value(0))
+                .andExpect(jsonPath("$.routing.attempted[0]").value("a/m"));
+    }
+
+    @Test
+    void cacheHitIsReportedInHeadersAndRoutingObject() throws Exception {
+        var f = RouterTestSupportAccess.scriptedCached("a", "hello");
+        String asked = "{\"provider\":\"a\",\"model\":\"m\",\"providerOptions\":{\"include_routing\":true},"
+                + "\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}";
+        mvc(f).perform(post("/api/v1/chat").contentType(MediaType.APPLICATION_JSON).content(asked))
+                .andExpect(header().doesNotExist("x-llmate-cache-hit"))
+                .andExpect(header().exists("x-llmate-cache-key"))
+                .andExpect(jsonPath("$.routing.cacheHit").doesNotExist());
+        mvc(f).perform(post("/api/v1/chat").contentType(MediaType.APPLICATION_JSON).content(asked))
+                .andExpect(header().string("x-llmate-cache-hit", "true"))
+                .andExpect(header().exists("x-llmate-cache-key"))
+                .andExpect(jsonPath("$.routing.cacheHit").value(true));
+        org.assertj.core.api.Assertions.assertThat(f.callCount()).isEqualTo(1);
+    }
+
+    @Test
+    void typedCacheFieldAndCacheControlHeaderSkipTheCache() throws Exception {
+        var f = RouterTestSupportAccess.scriptedCached("a", "hello");
+        String plain = CHAT;
+        mvc(f).perform(post("/api/v1/chat").contentType(MediaType.APPLICATION_JSON).content(plain));
+        String typed = "{\"provider\":\"a\",\"model\":\"m\",\"cache\":{\"no-cache\":true},"
+                + "\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}";
+        mvc(f).perform(post("/api/v1/chat").contentType(MediaType.APPLICATION_JSON).content(typed))
+                .andExpect(header().doesNotExist("x-llmate-cache-hit"));
+        mvc(f).perform(post("/api/v1/chat").contentType(MediaType.APPLICATION_JSON).header("Cache-Control", "no-cache")
+                .content(plain)).andExpect(header().doesNotExist("x-llmate-cache-hit"));
+        mvc(f).perform(post("/api/v1/chat").contentType(MediaType.APPLICATION_JSON).content(plain))
+                .andExpect(header().string("x-llmate-cache-hit", "true"));
+    }
+
+    @Test
     void dryRunDoesNotCallTheProvider() throws Exception {
         var f = RouterTestSupportAccess.scripted("a", "hello");
         mvc(f).perform(post("/api/v1/route/dry-run").contentType(MediaType.APPLICATION_JSON).content(CHAT))

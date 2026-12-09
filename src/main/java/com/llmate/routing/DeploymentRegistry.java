@@ -9,6 +9,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
 import java.util.*;
 import java.util.function.DoubleSupplier;
 import java.util.function.Predicate;
@@ -28,8 +29,29 @@ public class DeploymentRegistry {
 
     /** group (lower case) to its deployments in config order. */
     /** Configured price per million tokens by deployment id (absent: unpriced). */
-    private final Map<String, Double> costs = new java.util.HashMap<>();
-    private final Map<String, List<Entry>> byGroup = new LinkedHashMap<>();
+    private final Map<String, Double> costs = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Separate input / output price per million tokens by deployment id. */
+    private final Map<String, double[]> prices = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Per-deployment call timeout and first-chunk timeout by deployment id. */
+    private final Map<String, Duration> timeouts = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Duration> streamTimeouts = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Duration> streamIdleTimeouts = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Integer> numRetries = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Integer> maxInputTokens = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, String> modelInfoKeys = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Deployment id to the capabilities it serves, when {@code supported-endpoints} is configured. */
+    private final Map<String, Set<com.llmate.model.LlmCapability>> endpoints = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Set<String> noHealthCheck = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private volatile Map<String, List<Entry>> byGroup = new LinkedHashMap<>();
+    /** User-declared wildcard entries ({@code name: "openai/*"}), most specific first. */
+    private final List<LlmateProperties.ModelEntry> patterns = new ArrayList<>();
+    private final Map<String, ProviderClientFactory> byType = new HashMap<>();
+    private final Set<String> ids = new HashSet<>();
+    private final Map<String, Integer> perGroup = new HashMap<>();
+    private final ProviderRegistry providers;
+    /** Upper bound of groups created on demand from patterns (a client could send any model name). */
+    private static final int MAX_DYNAMIC_GROUPS = 500;
+    private int dynamicGroups;
     private final DoubleSupplier random;
     private final SelectionStrategy strategy;
     /** group (lower case) to its own strategy; groups not listed use {@link #strategy}. */
@@ -41,7 +63,10 @@ public class DeploymentRegistry {
     /** (group + session) to the pinned deployment key and its expiry in epoch ms. */
     private final Map<String, Object[]> pins = new java.util.concurrent.ConcurrentHashMap<>();
     java.util.function.LongSupplier clock = System::currentTimeMillis;
+    private final ModelCatalog catalog;
     private final boolean affinityEnabled;
+    private final double latencyBuffer;
+    private final boolean weightedFailover;
     private final long affinityTtlMs;
 
     record Entry(Deployment deployment, ProviderResolution resolution) { }
@@ -54,71 +79,32 @@ public class DeploymentRegistry {
     public DeploymentRegistry(LlmateProperties props, ProviderRegistry providers, List<ProviderClientFactory> factories,
                               DoubleSupplier random) {
         this.random = random;
+        this.catalog = ModelCatalog.load(props.getRouting().isModelCatalogEnabled(), props.getRouting().getModelCatalogFile());
         this.affinityEnabled = props.getRouting().isAffinityEnabled();
         this.affinityTtlMs = props.getRouting().getAffinityTtl() == null ? 0 : props.getRouting().getAffinityTtl().toMillis();
         this.strategy = SelectionStrategy.parse(props.getRouting().getStrategy());
+        Double lb = props.getRouting().getStrategyArgs().get("latency-buffer");
+        if (lb != null && lb < 0) {
+            throw new IllegalStateException("llmate.routing.strategy-args.latency-buffer must be >= 0");
+        }
+        this.latencyBuffer = lb == null ? 0 : lb;
+        this.weightedFailover = props.getRouting().isWeightedFailover();
         props.getRouting().getGroupStrategy().forEach((g, v) ->
                 groupStrategies.put(g.toLowerCase(Locale.ROOT), SelectionStrategy.parse(v)));
         providers.all().stream().map(LlmProviderAdapter::providerId)
                 .sorted().forEach(id -> implicit.add(Deployment.wildcard(id.toLowerCase(Locale.ROOT))));
-        Map<String, ProviderClientFactory> byType = new HashMap<>();
+        this.providers = providers;
         factories.forEach(f -> byType.put(f.providerType(), f));
-        Set<String> ids = new HashSet<>();
-        Map<String, Integer> perGroup = new HashMap<>();
         int index = 0;
         for (LlmateProperties.ModelEntry e : props.getModelList()) {
             index++;
             String where = "llmate.model-list[" + (index - 1) + "]";
             try {
-            if (e.getName() == null || e.getName().isBlank() || e.getModel() == null || e.getModel().isBlank()) {
-                throw new IllegalStateException(where + ": 'name' and 'model' are required");
+            if (isPattern(e)) {
+                addPattern(e, where);
+            } else {
+                registerEntry(e, where, byGroup);
             }
-            ProviderClientFactory f = byType.get(e.getProvider() == null ? "" : e.getProvider().toLowerCase(Locale.ROOT));
-            if (f == null) {
-                throw new IllegalStateException(where + ": unsupported provider '" + e.getProvider()
-                        + "', supported: " + new TreeSet<>(byType.keySet()));
-            }
-            if (e.getBaseUrl() == null || e.getBaseUrl().isBlank()) {
-                throw new IllegalStateException(where + ": 'base-url' is required");
-            }
-            if (e.getWeight() != null && !(e.getWeight() > 0)) {
-                throw new IllegalStateException(where + ": 'weight' must be > 0");
-            }
-            String group = e.getName().trim();
-            int n = perGroup.merge(group.toLowerCase(Locale.ROOT), 1, Integer::sum);
-            String id = (e.getId() != null && !e.getId().isBlank() ? e.getId().trim() : group + "-" + n)
-                    .toLowerCase(Locale.ROOT);
-            if (!ids.add(id) || providers.contains(id)) {
-                throw new IllegalStateException(where + ": deployment id '" + id + "' is already used");
-            }
-            if (e.getOrder() < 1) {
-                throw new IllegalStateException(where + ": 'order' must be >= 1");
-            }
-            if (e.getMaxParallelRequests() < 0) {
-                throw new IllegalStateException(where + ": 'max-parallel-requests' must be >= 0");
-            }
-            if (e.getRpm() < 0 || e.getTpm() < 0) {
-                throw new IllegalStateException(where + ": 'rpm' and 'tpm' must be >= 0");
-            }
-            if (e.getCooldownTime() != null && (e.getCooldownTime().isNegative() || e.getCooldownTime().isZero())) {
-                throw new IllegalStateException(where + ": 'cooldown-time' must be > 0");
-            }
-            Deployment d = new Deployment(id, group, f.providerType(), e.getModel().trim(), e.getApiKey(),
-                    e.getBaseUrl().trim(), effectiveWeight(e), e.getOrder(),
-                    e.getMaxParallelRequests(), e.getRpm(), e.getTpm(), e.getCooldownTime(),
-                    e.getTags().stream().filter(t -> t != null && !t.isBlank())
-                            .map(t -> t.trim().toLowerCase(Locale.ROOT)).collect(java.util.stream.Collectors.toSet()));
-            LlmProviderAdapter adapter = f.create(d);
-            providers.register(adapter);
-            byGroup.computeIfAbsent(group.toLowerCase(Locale.ROOT), k -> new ArrayList<>())
-                    .add(new Entry(d, new ProviderResolution(adapter, id, d.model(), group)));
-            if (e.getCostPerMillionTokens() != null) {
-                if (e.getCostPerMillionTokens() < 0) {
-                    throw new IllegalStateException(where + ": 'cost-per-million-tokens' must be >= 0");
-                }
-                costs.put(id, e.getCostPerMillionTokens());
-            }
-            log.info("LLMate deployment {}", d);
             } catch (IllegalStateException | IllegalArgumentException ex) {
                 if (!props.getRouting().isIgnoreInvalidDeployments()) {
                     throw ex;
@@ -126,6 +112,198 @@ public class DeploymentRegistry {
                 log.warn("LLMate: ignoring invalid deployment, {}", ex.getMessage());
             }
         }
+        checkCrossGroupCollisions(props.getRouting().isCrossGroupCollisionCheck());
+        buildRoutingGroups(props.getRouting().getRoutingGroups());
+    }
+
+    /** Same upstream in two groups with different limits: each group counts its own usage, so the limits are not shared. */
+    private void checkCrossGroupCollisions(boolean fail) {
+        Map<String, Deployment> seen = new HashMap<>();
+        for (List<Entry> l : byGroup.values()) {
+            for (Entry e : l) {
+                Deployment d = e.deployment();
+                String up = d.providerType() + "|" + d.baseUrl() + "|" + d.model() + "|" + d.apiKey();
+                Deployment o = seen.putIfAbsent(up, d);
+                if (o != null && !o.group().equalsIgnoreCase(d.group())
+                        && (o.rpm() != d.rpm() || o.tpm() != d.tpm() || o.maxParallelRequests() != d.maxParallelRequests())) {
+                    String msg = "upstream " + d.providerType() + " " + d.baseUrl() + " " + d.model() + " is declared in groups '"
+                            + o.group() + "' and '" + d.group() + "' with different rpm / tpm / max-parallel-requests";
+                    if (fail) {
+                        throw new IllegalStateException(msg);
+                    }
+                    log.warn("LLMate: {}", msg);
+                }
+            }
+        }
+    }
+
+    /** Adds each routing group as a group holding the deployments of its member groups (order = priority when asked). */
+    private void buildRoutingGroups(List<LlmateProperties.RoutingConfig.RoutingGroup> defs) {
+        if (defs.isEmpty()) {
+            return;
+        }
+        Map<String, List<Entry>> copy = new LinkedHashMap<>(byGroup);
+        for (var rg : defs) {
+            String name = rg.getName() == null ? "" : rg.getName().trim();
+            String key = name.toLowerCase(Locale.ROOT);
+            if (name.isEmpty() || rg.getMembers().isEmpty()) {
+                throw new IllegalStateException("llmate.routing.routing-groups: 'name' and 'members' are required");
+            }
+            if (copy.containsKey(key) || providers.contains(key)) {
+                throw new IllegalStateException("routing group '" + name + "' clashes with an existing group or provider");
+            }
+            List<Entry> union = new ArrayList<>();
+            int priority = 0;
+            for (String m : rg.getMembers()) {
+                priority++;
+                List<Entry> members = byGroup.get(m == null ? "" : m.trim().toLowerCase(Locale.ROOT));
+                if (members == null) {
+                    throw new IllegalStateException("routing group '" + name + "': unknown member group '" + m + "'");
+                }
+                for (Entry e : members) {
+                    Deployment d = e.deployment();
+                    if (rg.isPriorityMode()) {
+                        d = new Deployment(d.id(), d.group(), d.providerType(), d.model(), d.apiKey(), d.baseUrl(),
+                                d.weight(), priority, d.maxParallelRequests(), d.rpm(), d.tpm(), d.cooldownTime(), d.tags());
+                    }
+                    var r = e.resolution();
+                    union.add(new Entry(d, new ProviderResolution(r.adapter(), r.resolvedProvider(), r.resolvedModel(), name)));
+                }
+            }
+            copy.put(key, union);
+        }
+        byGroup = copy;
+    }
+
+    /** Validates one model-list entry and registers its deployment (and adapter) into {@code target}. */
+    private void registerEntry(LlmateProperties.ModelEntry e, String where, Map<String, List<Entry>> target) {
+        if (e.getName() == null || e.getName().isBlank() || e.getModel() == null || e.getModel().isBlank()) {
+            throw new IllegalStateException(where + ": 'name' and 'model' are required");
+        }
+        ProviderClientFactory f = byType.get(e.getProvider() == null ? "" : e.getProvider().toLowerCase(Locale.ROOT));
+        if (f == null) {
+            throw new IllegalStateException(where + ": unsupported provider '" + e.getProvider()
+                    + "', supported: " + new TreeSet<>(byType.keySet()));
+        }
+        if (e.getBaseUrl() == null || e.getBaseUrl().isBlank()) {
+            throw new IllegalStateException(where + ": 'base-url' is required");
+        }
+        if (e.getWeight() != null && !(e.getWeight() > 0)) {
+            throw new IllegalStateException(where + ": 'weight' must be > 0");
+        }
+        String group = e.getName().trim();
+        int n = perGroup.merge(group.toLowerCase(Locale.ROOT), 1, Integer::sum);
+        String id = (e.getId() != null && !e.getId().isBlank() ? e.getId().trim() : group + "-" + n)
+                .toLowerCase(Locale.ROOT);
+        if (!ids.add(id) || providers.contains(id)) {
+            throw new IllegalStateException(where + ": deployment id '" + id + "' is already used");
+        }
+        if (e.getOrder() < 1) {
+            throw new IllegalStateException(where + ": 'order' must be >= 1");
+        }
+        if (e.getMaxParallelRequests() < 0) {
+            throw new IllegalStateException(where + ": 'max-parallel-requests' must be >= 0");
+        }
+        if (e.getRpm() < 0 || e.getTpm() < 0) {
+            throw new IllegalStateException(where + ": 'rpm' and 'tpm' must be >= 0");
+        }
+        if (e.getCooldownTime() != null && (e.getCooldownTime().isNegative() || e.getCooldownTime().isZero())) {
+            throw new IllegalStateException(where + ": 'cooldown-time' must be > 0");
+        }
+        Deployment d = new Deployment(id, group, f.providerType(), e.getModel().trim(), e.getApiKey(),
+                e.getBaseUrl().trim(), effectiveWeight(e), e.getOrder(),
+                e.getMaxParallelRequests(), e.getRpm(), e.getTpm(), e.getCooldownTime(),
+                e.getTags().stream().filter(t -> t != null && !t.isBlank())
+                        .map(t -> t.trim().toLowerCase(Locale.ROOT)).collect(java.util.stream.Collectors.toSet()));
+        LlmProviderAdapter adapter = f.create(d);
+        providers.register(adapter);
+        target.computeIfAbsent(group.toLowerCase(Locale.ROOT), k -> new ArrayList<>())
+                .add(new Entry(d, new ProviderResolution(adapter, id, d.model(), group)));
+        if (e.getCostPerMillionTokens() != null) {
+            if (e.getCostPerMillionTokens() < 0) {
+                throw new IllegalStateException(where + ": 'cost-per-million-tokens' must be >= 0");
+            }
+            costs.put(id, e.getCostPerMillionTokens());
+        }
+        if (e.getInputCostPerMillion() != null || e.getOutputCostPerMillion() != null) {
+            double in = e.getInputCostPerMillion() == null ? 0 : e.getInputCostPerMillion();
+            double out = e.getOutputCostPerMillion() == null ? 0 : e.getOutputCostPerMillion();
+            if (in < 0 || out < 0) {
+                throw new IllegalStateException(where + ": 'input-cost-per-million' and 'output-cost-per-million' must be >= 0");
+            }
+            prices.put(id, new double[] {in, out});
+        }
+        if (e.getTimeout() != null) {
+            if (e.getTimeout().isNegative() || e.getTimeout().isZero()) {
+                throw new IllegalStateException(where + ": 'timeout' must be > 0");
+            }
+            timeouts.put(id, e.getTimeout());
+        }
+        if (e.getStreamTimeout() != null) {
+            if (e.getStreamTimeout().isNegative() || e.getStreamTimeout().isZero()) {
+                throw new IllegalStateException(where + ": 'stream-timeout' must be > 0");
+            }
+            streamTimeouts.put(id, e.getStreamTimeout());
+        }
+        if (e.getStreamIdleTimeout() != null) {
+            if (e.getStreamIdleTimeout().isNegative() || e.getStreamIdleTimeout().isZero()) {
+                throw new IllegalStateException(where + ": 'stream-idle-timeout' must be > 0");
+            }
+            streamIdleTimeouts.put(id, e.getStreamIdleTimeout());
+        }
+        if (e.getNumRetries() != null) {
+            if (e.getNumRetries() < 0) {
+                throw new IllegalStateException(where + ": 'num-retries' must be >= 0");
+            }
+            numRetries.put(id, e.getNumRetries());
+        }
+        if (e.getMaxInputTokens() != null) {
+            if (e.getMaxInputTokens() <= 0) {
+                throw new IllegalStateException(where + ": 'max-input-tokens' must be > 0");
+            }
+            maxInputTokens.put(id, e.getMaxInputTokens());
+        }
+        if (e.getModelInfoKey() != null && !e.getModelInfoKey().isBlank()) {
+            if (catalog.find(null, e.getModelInfoKey()).isEmpty()) {
+                throw new IllegalStateException(where + ": 'model-info-key' '" + e.getModelInfoKey()
+                        + "' is not in the model catalogue");
+            }
+            modelInfoKeys.put(id, e.getModelInfoKey());
+        }
+        if (!e.getSupportedEndpoints().isEmpty()) {
+            endpoints.put(id, parseEndpoints(e.getSupportedEndpoints(), where));
+        }
+        if (Boolean.FALSE.equals(e.getHealthCheck())) {
+            noHealthCheck.add(id);
+        }
+        log.info("LLMate deployment {}", d);
+    }
+
+    private static Set<com.llmate.model.LlmCapability> parseEndpoints(Set<String> names, String where) {
+        Set<com.llmate.model.LlmCapability> out = java.util.EnumSet.noneOf(com.llmate.model.LlmCapability.class);
+        for (String n : names) {
+            switch (n.trim().toLowerCase(Locale.ROOT)) {
+                case "chat" -> { out.add(com.llmate.model.LlmCapability.CHAT); out.add(com.llmate.model.LlmCapability.STREAMING); }
+                case "embeddings", "embedding" -> out.add(com.llmate.model.LlmCapability.EMBEDDINGS);
+                case "image", "images", "image-generation" -> out.add(com.llmate.model.LlmCapability.IMAGE_GENERATION);
+                case "transcription", "audio-transcription" -> out.add(com.llmate.model.LlmCapability.AUDIO_TRANSCRIPTION);
+                case "tts", "speech", "audio-tts" -> out.add(com.llmate.model.LlmCapability.AUDIO_TTS);
+                case "moderation", "moderations" -> out.add(com.llmate.model.LlmCapability.MODERATION);
+                default -> throw new IllegalStateException(where + ": unknown 'supported-endpoints' value '" + n + "'");
+            }
+        }
+        return out;
+    }
+
+    /** False when the deployment lists {@code supported-endpoints} that exclude {@code cap}. */
+    public boolean serves(String deploymentId, com.llmate.model.LlmCapability cap) {
+        Set<com.llmate.model.LlmCapability> s = deploymentId == null ? null : endpoints.get(deploymentId.toLowerCase(Locale.ROOT));
+        return s == null || s.contains(cap);
+    }
+
+    /** True for a deployment configured with {@code health-check: false}. */
+    public boolean healthCheckDisabled(String id) {
+        return id != null && noHealthCheck.contains(id.toLowerCase(Locale.ROOT));
     }
 
     /** No deployments (plain provider-based routing only). */
@@ -149,7 +327,92 @@ public class DeploymentRegistry {
     }
 
     public boolean isGroup(String name) {
-        return name != null && byGroup.containsKey(name.toLowerCase(Locale.ROOT));
+        if (name == null) {
+            return false;
+        }
+        return byGroup.containsKey(name.toLowerCase(Locale.ROOT)) || materialize(name);
+    }
+
+    // ---- user-declared wildcard deployments (LiteLLM PatternMatchRouter) ----
+
+    private static boolean isPattern(LlmateProperties.ModelEntry e) {
+        return e.getName() != null && e.getName().indexOf('*') >= 0;
+    }
+
+    private void addPattern(LlmateProperties.ModelEntry e, String where) {
+        String name = e.getName().trim();
+        if (name.indexOf('*') != name.lastIndexOf('*')) {
+            throw new IllegalStateException(where + ": a pattern 'name' may contain only one '*'");
+        }
+        if (e.getModel() == null || e.getModel().isBlank()) {
+            throw new IllegalStateException(where + ": 'name' and 'model' are required");
+        }
+        if (e.getModel().indexOf('*') != e.getModel().lastIndexOf('*')) {
+            throw new IllegalStateException(where + ": 'model' may contain only one '*'");
+        }
+        if (!byType.containsKey(e.getProvider() == null ? "" : e.getProvider().toLowerCase(Locale.ROOT))) {
+            throw new IllegalStateException(where + ": unsupported provider '" + e.getProvider()
+                    + "', supported: " + new TreeSet<>(byType.keySet()));
+        }
+        if (e.getBaseUrl() == null || e.getBaseUrl().isBlank()) {
+            throw new IllegalStateException(where + ": 'base-url' is required");
+        }
+        patterns.add(e);
+        patterns.sort(java.util.Comparator.comparingInt((LlmateProperties.ModelEntry x) -> x.getName().trim().length()).reversed());
+        log.info("LLMate wildcard deployment pattern '{}' -> model '{}'", name, e.getModel());
+    }
+
+    /** The part of {@code name} matched by the {@code *} of {@code pattern}, or null when it does not match. */
+    static String capture(String pattern, String name) {
+        int star = pattern.indexOf('*');
+        String pre = pattern.substring(0, star).toLowerCase(Locale.ROOT);
+        String suf = pattern.substring(star + 1).toLowerCase(Locale.ROOT);
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (name.length() < pre.length() + suf.length() || !lower.startsWith(pre) || !lower.endsWith(suf)) {
+            return null;
+        }
+        return name.substring(pre.length(), name.length() - suf.length());
+    }
+
+    /** Creates, on first use, the group {@code name} from the most specific matching pattern; false when none matches. */
+    private synchronized boolean materialize(String name) {
+        if (patterns.isEmpty() || name.isBlank()) {
+            return false;
+        }
+        String key = name.toLowerCase(Locale.ROOT);
+        if (byGroup.containsKey(key)) {
+            return true;
+        }
+        if (dynamicGroups >= MAX_DYNAMIC_GROUPS) {
+            return false;
+        }
+        for (LlmateProperties.ModelEntry pat : patterns) {
+            String cap = capture(pat.getName().trim(), name.trim());
+            if (cap == null) {
+                continue;
+            }
+            String oldName = pat.getName();
+            String oldId = pat.getId();
+            String oldModel = pat.getModel();
+            try {
+                pat.setName(name.trim());
+                pat.setId(name.trim().replace('/', '_').toLowerCase(Locale.ROOT) + "-1");
+                pat.setModel(oldModel.indexOf('*') >= 0 ? oldModel.replace("*", cap) : oldModel);
+                Map<String, List<Entry>> copy = new LinkedHashMap<>(byGroup);
+                registerEntry(pat, "pattern '" + oldName + "'", copy);
+                byGroup = copy;
+                dynamicGroups++;
+                return true;
+            } catch (IllegalStateException | IllegalArgumentException ex) {
+                log.warn("LLMate: pattern '{}' could not serve '{}': {}", oldName, name, ex.getMessage());
+                return false;
+            } finally {
+                pat.setName(oldName);
+                pat.setId(oldId);
+                pat.setModel(oldModel);
+            }
+        }
+        return false;
     }
 
     public Set<String> groups() {
@@ -298,10 +561,12 @@ public class DeploymentRegistry {
             case LOWEST_LATENCY -> {
                 // no sample (-1) sorts first so every deployment gets measured
                 double min = pool.stream().mapToDouble(e -> stats.latency(e.resolution().describe())).min().orElse(-1);
-                yield pool.stream().filter(e -> stats.latency(e.resolution().describe()) == min).toList();
+                // latency-buffer: every deployment within (1 + buffer) x the best measured latency stays eligible
+                double limit = min <= 0 ? min : min * (1 + latencyBuffer);
+                yield pool.stream().filter(e -> stats.latency(e.resolution().describe()) <= limit).toList();
             }
             case LOWEST_COST -> {
-                java.util.function.ToDoubleFunction<Entry> c = e -> costs.getOrDefault(e.deployment().id(), Double.MAX_VALUE);
+                java.util.function.ToDoubleFunction<Entry> c = e -> effectiveCost(e.deployment());
                 double min = pool.stream().mapToDouble(c).min().orElse(Double.MAX_VALUE);
                 yield pool.stream().filter(e -> c.applyAsDouble(e) == min).toList();
             }
@@ -359,9 +624,129 @@ public class DeploymentRegistry {
         pins.put(pinKey(group, session), new Object[] {target.describe(), clock.getAsLong() + affinityTtlMs});
     }
 
+    /** Call timeout configured on a deployment (by id), or null. */
+    public Duration timeoutOf(String deploymentId) {
+        return timeouts.get(deploymentId);
+    }
+
+    /** Retry budget configured on a deployment (by id), or null. */
+    public Integer numRetriesOf(String deploymentId) {
+        return numRetries.get(deploymentId);
+    }
+
+    /** First-chunk timeout configured on a deployment (by id), or null. */
+    public Duration streamTimeoutOf(String deploymentId) {
+        return streamTimeouts.get(deploymentId);
+    }
+
+    /** Max gap between stream chunks configured on a deployment (by id), or null. */
+    public Duration streamIdleTimeoutOf(String deploymentId) {
+        return streamIdleTimeouts.get(deploymentId);
+    }
+
+    /** The deployment behind a {@code served-by} value ({@code <id>/<model>}); absent for plain provider routes. */
+    public Optional<Deployment> deploymentOfServedBy(String servedBy) {
+        if (servedBy == null) {
+            return Optional.empty();
+        }
+        int slash = servedBy.indexOf('/');
+        String id = slash < 0 ? servedBy : servedBy.substring(0, slash);
+        return byGroup.values().stream().flatMap(List::stream).map(Entry::deployment)
+                .filter(d -> d.id().equalsIgnoreCase(id)).findFirst();
+    }
+
+    /** Scheme, host and port of a base URL: no user info, path or query (safe to expose in a header); null if none. */
+    public static String apiBaseHost(String baseUrl) {
+        if (baseUrl == null || baseUrl.isBlank()) {
+            return null;
+        }
+        try {
+            java.net.URI u = java.net.URI.create(baseUrl.trim());
+            if (u.getScheme() == null || u.getHost() == null) {
+                return null;
+            }
+            return u.getScheme() + "://" + u.getHost() + (u.getPort() >= 0 ? ":" + u.getPort() : "");
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /** The deployment a resolution points to (absent for plain provider/model routes). */
+    public Optional<Deployment> deploymentOf(ProviderResolution r) {
+        if (r == null || r.resolvedProvider() == null) {
+            return Optional.empty();
+        }
+        return byGroup.values().stream().flatMap(List::stream).map(Entry::deployment)
+                .filter(d -> d.id().equalsIgnoreCase(r.resolvedProvider())).findFirst();
+    }
+
+    /**
+     * USD (or any unit) per million tokens {input, output} for the response cost: deployment input / output price,
+     * else the deployment's blended price for both, else the catalogue entry of the upstream model. Empty = unpriced.
+     */
+    public Optional<double[]> price(ProviderResolution r) {
+        Optional<Deployment> d = deploymentOf(r);
+        if (d.isPresent()) {
+            double[] p = prices.get(d.get().id());
+            if (p != null) {
+                return Optional.of(p);
+            }
+            Double blended = costs.get(d.get().id());
+            if (blended != null) {
+                return Optional.of(new double[] {blended, blended});
+            }
+        }
+        String provider = d.map(Deployment::providerType).orElse(r.resolvedProvider());
+        String model = d.map(Deployment::model).orElse(r.resolvedModel());
+        return (d.isPresent() ? info(d.get()) : catalog.find(provider, model)).filter(i -> i.inCost() != null || i.outCost() != null)
+                .map(i -> new double[] {i.inCost() == null ? 0 : i.inCost(), i.outCost() == null ? 0 : i.outCost()});
+    }
+
     /** Configured price per million tokens of a deployment, or null when unpriced. */
     public Double costOf(String deploymentId) {
         return costs.get(deploymentId);
+    }
+
+    /**
+     * Configured blended price, else the mean of the configured input / output prices, else the catalogue's blended
+     * price, else MAX_VALUE (unpriced sorts last).
+     */
+    private double effectiveCost(Deployment d) {
+        Double configured = costs.get(d.id());
+        if (configured == null && prices.containsKey(d.id())) {
+            double[] p = prices.get(d.id());
+            configured = (p[0] + p[1]) / 2;
+        }
+        if (configured != null) {
+            return configured;
+        }
+        return info(d).map(ModelCatalog.Info::blendedCost).orElse(Double.MAX_VALUE);
+    }
+
+    /** Catalogue entry of a deployment: its {@code model-info-key} if set, else {@code providerType/model}. */
+    public Optional<ModelCatalog.Info> info(Deployment d) {
+        String key = modelInfoKeys.get(d.id());
+        return key != null ? catalog.find(null, key) : catalog.find(d.providerType(), d.model());
+    }
+
+    /** Context window configured on the deployment a resolution points to, or null. */
+    public Integer maxInputTokensOf(ProviderResolution r) {
+        return maxInputTokens.get(r.resolvedProvider());
+    }
+
+    /** Context window of a deployment: its own {@code max-input-tokens}, else the catalogue's; null if unknown. */
+    public Integer maxInputTokensOf(Deployment d) {
+        Integer w = maxInputTokens.get(d.id());
+        return w != null ? w : info(d).map(ModelCatalog.Info::maxInputTokens).orElse(null);
+    }
+
+    /** True when the window shown by {@link #maxInputTokensOf(Deployment)} comes from the deployment itself. */
+    public boolean hasOwnMaxInputTokens(String deploymentId) {
+        return maxInputTokens.containsKey(deploymentId);
+    }
+
+    public ModelCatalog catalog() {
+        return catalog;
     }
 
     public DeploymentStats stats() {
@@ -393,9 +778,42 @@ public class DeploymentRegistry {
         List<Entry> all = byGroup.getOrDefault(of.group().toLowerCase(Locale.ROOT), List.of());
         Set<Entry> matching = tags == null || tags.isEmpty() ? new java.util.HashSet<>(all)
                 : new java.util.HashSet<>(filterByTags(all, tags));
-        return all.stream()
+        List<Entry> sorted = all.stream()
+                .filter(e -> !e.resolution().describe().equals(of.describe()))
                 .sorted(Comparator.<Entry>comparingInt(e -> matching.contains(e) ? 0 : 1)
-                        .thenComparingInt(e -> e.deployment().order()))
-                .map(Entry::resolution).filter(r -> !r.describe().equals(of.describe())).toList();
+                        .thenComparingInt(e -> e.deployment().order())).toList();
+        if (weightedFailover) {
+            sorted = weightedWithinTiers(sorted, matching);
+        }
+        return sorted.stream().map(Entry::resolution).toList();
+    }
+
+    /** Re-orders each (tag match, order) tier by repeated weighted random draws without replacement. */
+    private List<Entry> weightedWithinTiers(List<Entry> sorted, Set<Entry> matching) {
+        List<Entry> out = new ArrayList<>();
+        int i = 0;
+        while (i < sorted.size()) {
+            int j = i;
+            Entry h = sorted.get(i);
+            while (j < sorted.size() && matching.contains(sorted.get(j)) == matching.contains(h)
+                    && sorted.get(j).deployment().order() == h.deployment().order()) {
+                j++;
+            }
+            List<Entry> tier = new ArrayList<>(sorted.subList(i, j));
+            while (!tier.isEmpty()) {
+                double total = tier.stream().mapToDouble(e -> e.deployment().weight()).sum();
+                double x = random.getAsDouble() * total;
+                int k = 0;
+                for (; k < tier.size() - 1; k++) {
+                    x -= tier.get(k).deployment().weight();
+                    if (x < 0) {
+                        break;
+                    }
+                }
+                out.add(tier.remove(k));
+            }
+            i = j;
+        }
+        return out;
     }
 }

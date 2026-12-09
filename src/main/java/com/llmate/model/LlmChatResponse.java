@@ -28,10 +28,26 @@ public class LlmChatResponse {
     private int retries;
     /** Every "provider/model" target tried, in order (the last one served, unless the call failed). */
     private List<String> attempted;
+    /** Cost of the call from the token usage and the price of the serving deployment / model; null when unpriced. */
+    private Double cost;
+    /** Public model group (or requested name) the call was routed under (set by the gateway). */
+    private String modelGroup;
+    /** Duration of the whole gateway call in ms (set by the gateway). */
+    private Long durationMs;
+    /** True when the response came from the response cache (no provider was called; cost 0). */
+    private boolean cacheHit;
+    /** Cache key of the request when the response cache applied to it (hit or store), else null. */
+    private String cacheKey;
 
     public LlmChatResponse(String id, String provider, String model, List<LlmChoice> choices,
             LlmUsage usage, Instant createdAt) {
-        this(id, provider, model, choices, usage, createdAt, null, 0, 0, null);
+        this(id, provider, model, choices, usage, createdAt, null, 0, 0, null, null, null, null, false, null);
+    }
+
+    /** Shallow copy (choices / usage shared: treated as immutable once built). */
+    public LlmChatResponse copy() {
+        return new LlmChatResponse(id, provider, model, choices, usage, createdAt, servedBy, fallbackDepth, retries,
+                attempted, cost, modelGroup, durationMs, cacheHit, cacheKey);
     }
 
     public String firstContent() {

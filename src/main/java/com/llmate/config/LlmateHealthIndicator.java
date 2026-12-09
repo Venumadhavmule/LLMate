@@ -62,8 +62,9 @@ public class LlmateHealthIndicator implements HealthIndicator {
         Map<String, Object> details = new LinkedHashMap<>();
         boolean anyUp = false;
 
+        com.llmate.gateway.LlmGateway gw0 = gateway.getIfAvailable();
         for (LlmProviderAdapter adapter : registry.all()) {
-            boolean available = adapter.isAvailable();
+            boolean available = gw0 != null ? gw0.cooldowns().isAvailable(adapter) : adapter.isAvailable();
             details.put(adapter.providerId(), available ? "UP" : "DOWN");
             if (available) anyUp = true;
         }
@@ -76,7 +77,9 @@ public class LlmateHealthIndicator implements HealthIndicator {
         }
 
         details.put("registeredProviders", registry.size());
-        details.put("availableProviders",  registry.availableCount());
+        details.put("availableProviders",  gw0 != null
+                ? registry.all().stream().filter(gw0.cooldowns()::isAvailable).count()
+                : registry.availableCount());
 
         return (anyUp ? Health.up() : Health.down())
             .withDetails(details)
