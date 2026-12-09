@@ -1,0 +1,155 @@
+package com.llmate.gateway;
+
+import com.llmate.config.LlmateProperties;
+import com.llmate.model.LlmChatRequest;
+import com.llmate.model.LlmChatResponse;
+import com.llmate.model.LlmTranscriptionResponse;
+import com.llmate.routing.CostCalculator;
+import com.llmate.routing.Deployment;
+import com.llmate.routing.LlmRouter;
+import com.llmate.routing.ProviderResolution;
+import com.llmate.routing.RoutingMetrics;
+import java.util.Optional;
+
+/**
+ * Prices and budgets of the gateway (parity refactor 18.2 a): the cost of a call from the catalogue or deployment
+ * price, the configured discount / margin / fixed amount per provider, the spend recorded into the budget windows,
+ * and the refusal of a request whose budget is used up. No behaviour change: moved from {@link LlmGateway}.
+ */
+final class CostService {
+
+    private final LlmRouter router;
+    private final LlmateProperties props;
+    private final RoutingMetrics metrics;
+
+    CostService(LlmRouter router, LlmateProperties props, RoutingMetrics metrics) {
+        this.router = router;
+        this.props = props;
+        this.metrics = metrics;
+    }
+
+    /** Input / output cost of {@code usage} at the price of the target behind a served-by value; null when unpriced. */
+    CostCalculator.Cost costOfServed(String servedBy, com.llmate.model.LlmUsage usage) {
+        if (servedBy == null || usage == null) {
+            return null;
+        }
+        int slash = servedBy.indexOf('/');
+        if (slash < 0) {
+            return null;
+        }
+        var r = new ProviderResolution(null, servedBy.substring(0, slash), servedBy.substring(slash + 1));
+        return adjusted(r.resolvedProvider(), CostCalculator.of(router.deployments().price(r).orElse(null), usage));
+    }
+
+    /** Cost of {@code n} generated images at the per-image price of the target behind {@code servedBy}; null when unpriced. */
+    Double imageCostOfServed(String servedBy, int n, String size, String quality) {
+        return unitCost(servedBy, n, i -> i.imagePrice(size, quality), 1d);
+    }
+
+    Double imageCostOfServed(String servedBy, int n) {
+        return unitCost(servedBy, n, com.llmate.routing.ModelCatalog.Info::imageCost, 1d);
+    }
+
+    /** Cost of {@code chars} characters of speech input (per-million-character price); null when unpriced. */
+    Double characterCostOfServed(String servedBy, int chars) {
+        return unitCost(servedBy, chars, com.llmate.routing.ModelCatalog.Info::charCost, 1_000_000d);
+    }
+
+    /** Cost of {@code seconds} of transcribed audio at the per-second price of the target behind {@code servedBy}; null when unpriced. */
+    Double secondCostOfServed(String servedBy, double seconds) {
+        return unitCost(servedBy, 1, i -> i.secondCost() == null ? null : i.secondCost() * seconds, 1d);
+    }
+
+    private Double unitCost(String servedBy, long units, java.util.function.Function<com.llmate.routing.ModelCatalog.Info, Double> price,
+            double perUnits) {
+        int slash = servedBy == null ? -1 : servedBy.indexOf('/');
+        if (slash < 0) {
+            return null;
+        }
+        var r = new ProviderResolution(null, servedBy.substring(0, slash), servedBy.substring(slash + 1));
+        Double p = infoOf(r).map(price).orElse(null);
+        return p == null ? null : p * units / perUnits * costFactor(r.resolvedProvider()) + fixedAmount(r.resolvedProvider());
+    }
+
+    double costFactor(String provider) {
+        var adj = props.getRouting().getCostAdjustments();
+        var a = adj.getOrDefault(provider, adj.get("global"));
+        return a == null ? 1d : CostCalculator.factor(a.getDiscount(), a.getMargin());
+    }
+
+    /** The configured fixed amount per priced call of the provider (or {@code global}); 0 when none. */
+    double fixedAmount(String provider) {
+        var adj = props.getRouting().getCostAdjustments();
+        var a = adj.getOrDefault(provider, adj.get("global"));
+        return a == null ? 0d : a.getFixedAmount();
+    }
+
+    /** Applies the configured discount and margin, then the fixed amount, of the provider (or {@code global}) to a computed cost. */
+    CostCalculator.Cost adjusted(String provider, CostCalculator.Cost c) {
+        if (c == null) {
+            return null;
+        }
+        double f = costFactor(provider);
+        CostCalculator.Cost scaled = f == 1d ? c : c.scaled(f);
+        double fixed = fixedAmount(provider);
+        return fixed == 0d ? scaled : scaled.plus(fixed);
+    }
+
+    /** Cost of a response from the price of the deployment / model that served it; null when unpriced. */
+    Double costOf(ProviderResolution served, LlmChatResponse r, LlmChatRequest request) {
+        String tenant = request.getTenantId();
+        var c = adjusted(served.resolvedProvider(), CostCalculator.of(router.deployments().price(served).orElse(null), r.getUsage()));
+        if (c == null) {
+            return null;
+        }
+        metrics.cost(served.resolvedProvider(), served.resolvedModel(), c.total(), tenant);
+        recordSpend(served, c.total());
+        recordRequestSpend(request, c.total());
+        return c.total();
+    }
+
+    /** Adds the cost of a non-chat call (embedding, image, speech) to the budget windows of the target behind {@code servedBy}. */
+    void recordSpendOfServed(String servedBy, Double cost) {
+        int slash = servedBy == null ? -1 : servedBy.indexOf('/');
+        if (cost == null || cost <= 0 || slash < 0) {
+            return;
+        }
+        recordSpend(new ProviderResolution(null, servedBy.substring(0, slash), servedBy.substring(slash + 1)), cost);
+    }
+
+    /** Adds the cost to the tenant and tag windows of the request. */
+    void recordRequestSpend(LlmChatRequest request, double cost) {
+        var b = router.deployments().budgets();
+        if (!b.isEmpty()) {
+            b.recordNames(com.llmate.routing.Budgets.requestNames(request.getTenantId(), router.effectiveTags(request)), cost);
+        }
+    }
+
+    /** A request whose tenant or tag budget is used up is refused (429) before it is routed. */
+    void checkRequestBudget(LlmChatRequest request) {
+        var b = router.deployments().budgets();
+        if (b.isEmpty()) {
+            return;
+        }
+        String over = b.firstOver(com.llmate.routing.Budgets.requestNames(request.getTenantId(), router.effectiveTags(request)));
+        if (over != null) {
+            throw new com.llmate.exception.LlmBudgetExceededException("Budget exceeded for " + over);
+        }
+    }
+
+    /** Adds the cost of a served call to the budget windows of its provider and deployment. */
+    void recordSpend(ProviderResolution served, double cost) {
+        var b = router.deployments().budgets();
+        if (b.isEmpty()) {
+            return;
+        }
+        var d = router.deployments().deploymentOf(served);
+        b.record(d.map(Deployment::providerType).orElse(served.resolvedProvider()), d.map(Deployment::id).orElse(served.resolvedProvider()), cost);
+    }
+
+
+    Optional<com.llmate.routing.ModelCatalog.Info> infoOf(ProviderResolution t) {
+        return router.deployments().deploymentOf(t).flatMap(router.deployments()::info)
+                .or(() -> router.deployments().catalog().find(t.resolvedProvider(), t.resolvedModel()));
+    }
+}
