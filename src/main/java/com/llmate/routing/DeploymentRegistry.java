@@ -1274,13 +1274,13 @@ public class DeploymentRegistry {
 
     private volatile com.llmate.store.SharedStore sharedPins;
 
-    /** Session pins also live in {@code store} ({@code pin:{group}:{session}}), so every instance keeps a session on its deployment; a read extends the ttl. */
+    /** Session pins also live in {@code store} ({@code deployment_affinity:v1:session:{group}:unscoped:{session}}, LiteLLM's spelling; LLMate has no caller scope), so every instance keeps a session on its deployment; a read extends the ttl. */
     public void useSharedPins(com.llmate.store.SharedStore store) {
         this.sharedPins = store;
     }
 
     private static String sharedPinKey(String group, String session) {
-        return "pin:" + (group == null ? "" : group.toLowerCase(Locale.ROOT)) + ":" + session;
+        return "deployment_affinity:v1:session:" + (group == null ? "" : group.toLowerCase(Locale.ROOT)) + ":unscoped:" + session;
     }
 
     /** The pin another instance wrote (remembered locally), or null. */

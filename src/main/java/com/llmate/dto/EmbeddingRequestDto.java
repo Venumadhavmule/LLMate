@@ -22,4 +22,6 @@ public class EmbeddingRequestDto {
   private Double timeout;
   /** Optional routing tags (as {@code providerOptions.tags} on chat): restrict the pick of a model group. */
   private java.util.List<String> tags;
+  /** Optional session id: pins the session to one deployment of the group (as {@code sessionId} on chat). */
+  private String sessionId;
 }

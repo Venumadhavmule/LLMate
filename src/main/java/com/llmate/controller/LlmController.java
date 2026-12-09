@@ -356,7 +356,7 @@ public class LlmController {
                 body.getProvider(),
                 body.getModel(),
                 body.getInputs() != null ? body.getInputs() : List.of(),
-                body.getTenantId());
+                body.getTenantId(), body.getSessionId());
         var res = gateway.embedWithMeta(request, body.getNumRetries(), body.getTimeout(), gateway.router().effectiveTags(body.getTags()));
         var embedCost = gateway.costOfServed(res.servedBy(), res.value().getUsage());
         if (embedCost != null) {

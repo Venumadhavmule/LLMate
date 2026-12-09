@@ -66,7 +66,7 @@ class EmbeddingBatchSplitTest {
         }
     }
 
-    private static final class Factory implements ProviderClientFactory {
+    static final class Factory implements ProviderClientFactory {
         final Map<String, EmbedAdapter> made = new ConcurrentHashMap<>();
 
         @Override

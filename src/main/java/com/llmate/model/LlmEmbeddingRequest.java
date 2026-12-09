@@ -17,6 +17,12 @@ public class LlmEmbeddingRequest {
     private String model;
     private List<String> inputs;
     private String tenantId;
+    /** Optional session id: pins the session to one deployment of the group, as for chat (LiteLLM deployment affinity). */
+    private String sessionId;
+
+    public LlmEmbeddingRequest(String provider, String model, List<String> inputs, String tenantId) {
+        this(provider, model, inputs, tenantId, null);
+    }
 
     public static LlmEmbeddingRequest of(String provider, String model, List<String> inputs) {
         return new LlmEmbeddingRequest(provider, model, List.copyOf(inputs), null);

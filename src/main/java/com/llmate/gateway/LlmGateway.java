@@ -847,7 +847,7 @@ public class LlmGateway {
                     LlmUsage.empty()), "cache", 0, 0, List.of());
         }
         LlmEmbeddingRequest sub = new LlmEmbeddingRequest(request.getProvider(), request.getModel(),
-                missing.stream().map(inputs::get).toList(), request.getTenantId());
+                missing.stream().map(inputs::get).toList(), request.getTenantId(), request.getSessionId());
         OpResult<LlmEmbeddingResponse> r = embedUncached(sub, numRetries, timeout, tags);
         List<float[]> got = r.value().getEmbeddings();
         for (int j = 0; j < missing.size() && j < got.size(); j++) {
@@ -868,7 +868,7 @@ public class LlmGateway {
             }
         }
         return router.deployments().withBatchSize(inputs, () -> nonChat.callOpMeta(LlmCapability.EMBEDDINGS, request.getProvider(),
-                request.getModel(), numRetries, timeout, tags, r -> {
+                request.getModel(), numRetries, timeout, tags, request.getSessionId(), r -> {
             if (request.getModel() == null || request.getModel().isBlank()) {
                 // legacy behaviour: a provider alone resolves to that provider's default model
                 r = router.resolve(request.getProvider(), null);
@@ -893,7 +893,7 @@ public class LlmGateway {
         for (int from = 0; from < all.size(); from += size) {
             List<String> part = all.subList(from, Math.min(all.size(), from + size));
             last = embedUncached(new LlmEmbeddingRequest(request.getProvider(), request.getModel(),
-                    new java.util.ArrayList<>(part), request.getTenantId()), numRetries, timeout, tags);
+                    new java.util.ArrayList<>(part), request.getTenantId(), request.getSessionId()), numRetries, timeout, tags);
             vectors.addAll(last.value().getEmbeddings());
             if (last.value().getUsage() != null) {
                 prompt += last.value().getUsage().getPromptTokens();

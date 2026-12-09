@@ -824,7 +824,7 @@ class DeploymentGroupTest {
         com.llmate.model.LlmChatRequest req = com.llmate.model.LlmChatRequest.builder().model("g").userMessage("hi")
                 .providerOptions(Map.of("session_id", "s1")).build();
         assertThat(routers[0].resolve(req).describe()).isEqualTo("g-2/m-b");
-        assertThat(store.get("pin:g:s1")).contains("g-2/m-b");
+        assertThat(store.get("deployment_affinity:v1:session:g:unscoped:s1")).contains("g-2/m-b");
         r[0] = 0.1;                                            // instance B alone would pick m-a
         assertThat(routers[1].resolve(req).describe()).isEqualTo("g-2/m-b");
     }

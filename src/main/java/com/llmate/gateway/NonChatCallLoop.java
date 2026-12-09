@@ -131,10 +131,32 @@ public final class NonChatCallLoop {
     /** As above with routing tags (empty: configured default tags only) restricting the pick of a model group. */
     <R> OpResult<R> callOpMeta(LlmCapability cap, String provider, String model, Integer numRetries, Double timeout,
                                Set<String> tags, java.util.function.Function<ProviderResolution, R> invoke) {
+        return callOpMeta(cap, provider, model, numRetries, timeout, tags, null, invoke);
+    }
+
+    /**
+     * As above with a session id: the session is pinned to the deployment that served it and goes back to it while the pin
+     * lives (same affinity rules as chat; no effect without a model group or with an explicit provider).
+     */
+    <R> OpResult<R> callOpMeta(LlmCapability cap, String provider, String model, Integer numRetries, Double timeout,
+                               Set<String> tags, String sessionId, java.util.function.Function<ProviderResolution, R> invoke) {
         Duration limit = LlmGateway.secondsToDuration(timeout);
         Integer override = numRetries == null ? null : Math.max(0, numRetries);
         router.admitOp(provider, model, timeout, tags);
         ProviderResolution primary = resolveOp(provider, model, cap, router.effectiveTags(tags));
+        String pinSession = sessionId == null || sessionId.isBlank() || provider != null || model == null
+                || !router.deployments().isGroup(model) ? null : sessionId.trim();
+        if (pinSession != null && router.deployments().affinityKindEnabled(model, "session")) {
+            ProviderResolution pinnedTo = router.deployments().pinned(model, pinSession,
+                    cooldowns::isCoolingDown, router.effectiveTags(tags)).orElse(null);
+            if (pinnedTo != null && router.deployments().serves(pinnedTo.resolvedProvider(), cap)
+                    && pinnedTo.adapter().supports(cap)) {
+                primary = pinnedTo;
+            }
+        } else {
+            pinSession = null;
+        }
+        final String pinKey = pinSession;
         List<String> keys = new ArrayList<>();
         if (model != null && !model.isBlank()) {
             keys.add(model);
@@ -160,6 +182,9 @@ public final class NonChatCallLoop {
             }
             R v = opWithRetries(group, keys, attempted, primary, invoke, retries, override, limit, effTags, usable, repick);
             support.logOpDecision(cap, group, keys, primary, attempted, primary.describe(), 0, retries[0], null);
+            if (pinKey != null) {
+                router.deployments().pin(model, pinKey, primary);
+            }
             return new OpResult<>(v, primary.describe(), 0, retries[0], List.copyOf(attempted), group,
                     System.currentTimeMillis() - opStart);
         } catch (LlmException first) {
@@ -182,6 +207,9 @@ public final class NonChatCallLoop {
                     R r = opWithRetries(group, keys, attempted, next, invoke, retries, override, limit, effTags, usable, repick);
                     metrics.served(next.describe(), next.group(), fallbackDepth);
                     support.logOpDecision(cap, group, keys, primary, attempted, next.describe(), fallbackDepth, retries[0], null);
+                    if (pinKey != null) {
+                        router.deployments().pin(model, pinKey, next);
+                    }
                     return new OpResult<>(r, next.describe(), fallbackDepth, retries[0], List.copyOf(attempted), group,
                             System.currentTimeMillis() - opStart);
                 } catch (LlmException hop) {
