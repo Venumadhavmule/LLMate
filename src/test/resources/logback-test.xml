@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Test logging: the Spring Boot defaults plus quieter provider warnings. Picked up instead of logback.xml on the test classpath. -->
+<configuration>
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>${CONSOLE_LOG_PATTERN:-%d{HH:mm:ss.SSS} %-5level %logger{36} - %msg%n}</pattern>
+        </encoder>
+    </appender>
+
+    <!-- ProviderRegistry warns "No provider adapters registered" whenever a context has no provider enabled.
+         Many tests build such contexts on purpose, so the warning is only noise here. -->
+    <logger name="com.llmate.provider.ProviderRegistry" level="ERROR"/>
+
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+</configuration>

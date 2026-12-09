@@ -5,6 +5,9 @@ import com.llmate.exception.LlmException;
 import com.llmate.exception.LlmFailureKind;
 import com.llmate.exception.LlmProviderException;
 import com.llmate.exception.LlmRateLimitException;
+import com.anthropic.errors.AnthropicServiceException;
+import com.openai.core.http.Headers;
+import com.openai.errors.OpenAIServiceException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
@@ -29,7 +32,8 @@ import java.util.regex.Pattern;
 public final class ProviderErrorClassifier {
 
     private static final Pattern STATUS_IN_MESSAGE = Pattern.compile(
-            "(?:HTTP|status|Status|code)[\\s:=-]*(\\d{3})\\b|\\b(401|403|404|408|413|422|429|500|502|503|504|529)\\b");
+            "(?:HTTP|status|Status|code)[\\s:=-]*(\\d{3})\\b|^\\s*(\\d{3})\\s*[:\\-]"
+                    + "|\\b(400|401|403|404|408|413|422|429|500|502|503|504|529)\\b");
 
     private ProviderErrorClassifier() {
     }
@@ -43,8 +47,27 @@ public final class ProviderErrorClassifier {
         String body = null;
         Duration retryAfter = null;
         Boolean hint = null;
+        String extra = "";
 
         for (Throwable t = ex; t != null; t = t.getCause()) {
+            if (t instanceof OpenAIServiceException sdk) {
+                // OpenAI Java SDK (used by the OpenAI-compatible adapters): the message keeps only the
+                // provider's "message" field, so the error code and the headers are read from the exception.
+                status = sdk.statusCode();
+                HttpHeaders headers = toSpring(sdk.headers());
+                retryAfter = parseRetryAfter(headers);
+                hint = parseShouldRetry(headers);
+                extra = sdk.code().orElse("") + " " + sdk.type().orElse("");
+                break;
+            }
+            if (t instanceof AnthropicServiceException sdk) {
+                // Anthropic Java SDK (the Anthropic adapter): the same header and status shape as the OpenAI SDK.
+                status = sdk.statusCode();
+                HttpHeaders headers = toSpring(sdk.headers());
+                retryAfter = parseRetryAfter(headers);
+                hint = parseShouldRetry(headers);
+                break;
+            }
             if (t instanceof HttpStatusCodeException http) {
                 status = http.getStatusCode().value();
                 body = http.getResponseBodyAsString();
@@ -66,7 +89,7 @@ public final class ProviderErrorClassifier {
 
         String msg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
         String text = (body != null && !body.isBlank() ? body : msg);
-        String haystack = (msg + " " + (body != null ? body : "")).toLowerCase(Locale.ROOT);
+        String haystack = (msg + " " + (body != null ? body : "") + " " + extra).toLowerCase(Locale.ROOT);
 
         if (status < 0) {
             status = statusFromMessage(msg);
@@ -85,6 +108,28 @@ public final class ProviderErrorClassifier {
             default -> new LlmProviderException(provider, shown, status, kind, retryAfter, ex);
         };
         return typed.withShouldRetryHint(hint);
+    }
+
+    /** Copies the headers of the OpenAI SDK into Spring's case-insensitive map. */
+    static HttpHeaders toSpring(Headers headers) {
+        HttpHeaders out = new HttpHeaders();
+        if (headers != null) {
+            for (String name : headers.names()) {
+                out.addAll(name, headers.values(name));
+            }
+        }
+        return out;
+    }
+
+    /** Same copy for the Anthropic SDK's header type. */
+    static HttpHeaders toSpring(com.anthropic.core.http.Headers headers) {
+        HttpHeaders out = new HttpHeaders();
+        if (headers != null) {
+            for (String name : headers.names()) {
+                out.addAll(name, headers.values(name));
+            }
+        }
+        return out;
     }
 
     /** {@code x-should-retry: true|false} sent by Anthropic / OpenAI. */
@@ -127,7 +172,7 @@ public final class ProviderErrorClassifier {
     static int statusFromMessage(String msg) {
         Matcher m = STATUS_IN_MESSAGE.matcher(msg);
         if (m.find()) {
-            String g = m.group(1) != null ? m.group(1) : m.group(2);
+            String g = m.group(1) != null ? m.group(1) : m.group(2) != null ? m.group(2) : m.group(3);
             int s = Integer.parseInt(g);
             if (s >= 400 && s < 600) {
                 return s;
