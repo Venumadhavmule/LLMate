@@ -22,9 +22,16 @@ public class LlmMessage {
     private List<String> images;
     /** Audio clips attached to a user message, as {@code data:audio/<format>;base64,...} URLs. */
     private List<String> audio;
+    /** Video URLs (http, gs:// or data:) attached to a user message. */
+    private List<String> video;
+
+    public LlmMessage(MessageRole role, String content, List<LlmToolCall> toolCalls, String toolCallId, List<String> images,
+                      List<String> audio) {
+        this(role, content, toolCalls, toolCallId, images, audio, null);
+    }
 
     public LlmMessage(MessageRole role, String content, List<LlmToolCall> toolCalls, String toolCallId, List<String> images) {
-        this(role, content, toolCalls, toolCallId, images, null);
+        this(role, content, toolCalls, toolCallId, images, null, null);
     }
 
     public LlmMessage(MessageRole role, String content) {
@@ -41,6 +48,10 @@ public class LlmMessage {
 
     public boolean hasAudio() {
         return audio != null && !audio.isEmpty();
+    }
+
+    public boolean hasVideo() {
+        return video != null && !video.isEmpty();
     }
 
     public static LlmMessage system(String content) {

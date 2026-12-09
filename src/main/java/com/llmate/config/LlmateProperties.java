@@ -229,6 +229,10 @@ public class LlmateProperties {
         public void setSupportsTools(Boolean v) { this.supportsTools = v; }
         /** Overrides of the catalogue's audio-input and reasoning flags ({@code supports_audio_input}, {@code supports_reasoning}). */
         private Boolean supportsAudioInput;
+        /** Override of the catalogue's video-input flag ({@code supports_video_input}): false refuses requests with video parts. */
+        private Boolean supportsVideoInput;
+        public Boolean getSupportsVideoInput() { return supportsVideoInput; }
+        public void setSupportsVideoInput(Boolean v) { this.supportsVideoInput = v; }
         private Boolean supportsReasoning;
         /** Header name (LiteLLM {@code provider_affinity_header}, e.g. {@code x-session-affinity}) that carries the request's {@code session_id} to this deployment's upstream (OpenAI and OpenAI-compatible types). */
         private String providerAffinityHeader;

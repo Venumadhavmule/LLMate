@@ -45,6 +45,41 @@ class CapabilityCheckTest {
     }
 
     @Test
+    void videoNeedsAModelThatIsNotKnownToLackIt() {
+        var r = LlmChatRequest.builder().model("m").message(new LlmMessage(MessageRole.USER, "x", null, null,
+                List.of("http://x/y.png"), null, List.of("http://x/clip.mp4"))).build();
+        var no = new ModelCatalog.Info(1000, null, null, "chat", true, true, true, null, null, null, null, null,
+                null, null, null, null, null, null, null, null, null, null, false);
+        assertThat(CapabilityCheck.missing(r, no)).containsExactly("video");
+        var dropped = CapabilityCheck.drop(r, List.of("video")).getMessages().get(0);
+        assertThat(dropped.hasVideo()).isFalse();
+        assertThat(dropped.hasImages()).isTrue();
+        // dropping the image keeps the video
+        assertThat(CapabilityCheck.drop(r, List.of("vision")).getMessages().get(0).hasVideo()).isTrue();
+        // unknown flag and unknown model are allowed
+        assertThat(CapabilityCheck.missing(r, new ModelCatalog.Info(1000, null, null, "chat", true, true, true))).isEmpty();
+        assertThat(CapabilityCheck.missing(r, null)).isEmpty();
+    }
+
+    @Test
+    void videoUrlPartBecomesAVideoOnTheMessage() throws Exception {
+        var dto = new com.fasterxml.jackson.databind.ObjectMapper().readValue(
+                "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"watch\"},"
+                        + "{\"type\":\"video_url\",\"video_url\":{\"url\":\"gs://b/clip.mp4\"}}]}",
+                com.llmate.dto.ChatMessageDto.class);
+        LlmMessage m = dto.toModel();
+        assertThat(m.getContent()).isEqualTo("watch");
+        assertThat(m.getVideo()).containsExactly("gs://b/clip.mp4");
+    }
+
+    @Test
+    void catalogueCarriesTheVideoFlagFromLiteLlm() {
+        var info = ModelCatalog.load(true, null).find("googlegenai", "gemini-2.5-pro");
+        assertThat(info).isPresent();
+        assertThat(info.get().videoInput()).isTrue();
+    }
+
+    @Test
     void inputAudioPartBecomesADataUrlOnTheMessage() throws Exception {
         var dto = new com.fasterxml.jackson.databind.ObjectMapper().readValue(
                 "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"},"

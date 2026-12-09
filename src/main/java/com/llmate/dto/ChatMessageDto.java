@@ -41,6 +41,9 @@ public class ChatMessageDto {
     /** Audio clips ({@code input_audio} parts) as data URLs (not serialised). */
     @JsonIgnore
     private List<String> audio;
+    /** Video URLs ({@code video_url} parts) (not serialised). */
+    @JsonIgnore
+    private List<String> video;
 
     public ChatMessageDto(String role, String content) {
         this.role = role;
@@ -52,6 +55,7 @@ public class ChatMessageDto {
     public void setContentNode(Object node) {
         images = null;
         audio = null;
+        video = null;
         if (node == null) {
             content = null;
         } else if (node instanceof String str) {
@@ -60,6 +64,7 @@ public class ChatMessageDto {
             StringBuilder text = new StringBuilder();
             List<String> urls = new ArrayList<>();
             List<String> clips = new ArrayList<>();
+            List<String> videos = new ArrayList<>();
             for (Object o : parts) {
                 if (!(o instanceof Map<?, ?> part)) {
                     continue;
@@ -71,6 +76,12 @@ public class ChatMessageDto {
                     if (url != null) {
                         urls.add(url.toString());
                     }
+                } else if ("video_url".equals(type)) {
+                    Object u = part.get("video_url");
+                    Object url = u instanceof Map<?, ?> um ? um.get("url") : u;
+                    if (url != null) {
+                        videos.add(url.toString());
+                    }
                 } else if ("input_audio".equals(type) && part.get("input_audio") instanceof Map<?, ?> a && a.get("data") != null) {
                     String format = a.get("format") == null ? "wav" : a.get("format").toString().toLowerCase();
                     clips.add("data:audio/" + ("mp3".equals(format) ? "mpeg" : format) + ";base64," + a.get("data"));
@@ -81,6 +92,7 @@ public class ChatMessageDto {
             content = text.toString();
             images = urls.isEmpty() ? null : urls;
             audio = clips.isEmpty() ? null : clips;
+            video = videos.isEmpty() ? null : videos;
         } else {
             content = node.toString();
         }
@@ -103,7 +115,7 @@ public class ChatMessageDto {
                 calls.add(new LlmToolCall(str(c.get("id")), str(fn.get("name")), args == null ? "{}" : args.toString()));
             }
         }
-        return new LlmMessage(r, content != null ? content : "", calls, toolCallId, images, audio);
+        return new LlmMessage(r, content != null ? content : "", calls, toolCallId, images, audio, video);
     }
 
     private static String str(Object o) {

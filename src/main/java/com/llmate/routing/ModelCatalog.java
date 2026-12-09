@@ -34,7 +34,20 @@ public final class ModelCatalog {
                        Double cacheReadCostAbove, Double cacheWriteCostAbove,
                        Double imageCost, Double charCost, java.util.Map<String, Double> imageCostBySize,
                        Boolean reasoning, Double secondCost, Boolean audioInput, Boolean assistantPrefill,
-                       Double audioInCost) {
+                       Double audioInCost, Boolean videoInput) {
+
+        /** Without the video-input flag (unknown: allowed). */
+        public Info(Integer maxInputTokens, Double inCost, Double outCost, String mode,
+                    boolean vision, boolean tools, boolean json, Double cacheReadCost, Double cacheWriteCost,
+                    Integer tierTokens, Double inCostAbove, Double outCostAbove,
+                    Double cacheReadCostAbove, Double cacheWriteCostAbove,
+                    Double imageCost, Double charCost, java.util.Map<String, Double> imageCostBySize,
+                    Boolean reasoning, Double secondCost, Boolean audioInput, Boolean assistantPrefill,
+                    Double audioInCost) {
+            this(maxInputTokens, inCost, outCost, mode, vision, tools, json, cacheReadCost, cacheWriteCost, tierTokens,
+                    inCostAbove, outCostAbove, cacheReadCostAbove, cacheWriteCostAbove, imageCost, charCost,
+                    imageCostBySize, reasoning, secondCost, audioInput, assistantPrefill, audioInCost, null);
+        }
 
         /** Without the audio input token price (not a token-priced transcription model). */
         public Info(Integer maxInputTokens, Double inCost, Double outCost, String mode,
@@ -232,7 +245,9 @@ public final class ModelCatalog {
                             : n.hasNonNull("supports_audio_input") ? Boolean.valueOf(n.get("supports_audio_input").asBoolean()) : null,
                     n.hasNonNull("assistantPrefill") ? Boolean.valueOf(n.get("assistantPrefill").asBoolean())
                             : n.hasNonNull("supports_assistant_prefill") ? Boolean.valueOf(n.get("supports_assistant_prefill").asBoolean()) : null,
-                    price(n, "audioInCost", null)));
+                    price(n, "audioInCost", null),
+                    n.hasNonNull("videoInput") ? Boolean.valueOf(n.get("videoInput").asBoolean())
+                            : n.hasNonNull("supports_video_input") ? Boolean.valueOf(n.get("supports_video_input").asBoolean()) : null));
         }
         return out;
     }

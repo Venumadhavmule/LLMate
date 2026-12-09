@@ -46,7 +46,7 @@ public class DeploymentRegistry {
     private final Budgets budgets = new Budgets(System::currentTimeMillis);
     private final Map<String, Integer> maxOutputTokens = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, Integer> maxInputTokens = new java.util.concurrent.ConcurrentHashMap<>();
-    /** Deployment id to {vision, tools, json, audioInput, reasoning} overrides of the catalogue flags (null entry = not overridden). */
+    /** Deployment id to {vision, tools, json, audioInput, reasoning, videoInput} overrides of the catalogue flags (null entry = not overridden). */
     private final Map<String, Boolean[]> capabilityOverrides = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, String> modelInfoKeys = new java.util.concurrent.ConcurrentHashMap<>();
     /** Deployment id to the capabilities it serves, when {@code supported-endpoints} is configured. */
@@ -565,9 +565,9 @@ public class DeploymentRegistry {
             maxOutputTokens.put(id, e.getMaxOutputTokens());
         }
         if (e.getSupportsVision() != null || e.getSupportsTools() != null || e.getSupportsJson() != null
-                || e.getSupportsAudioInput() != null || e.getSupportsReasoning() != null) {
+                || e.getSupportsAudioInput() != null || e.getSupportsReasoning() != null || e.getSupportsVideoInput() != null) {
             capabilityOverrides.put(id, new Boolean[] {e.getSupportsVision(), e.getSupportsTools(), e.getSupportsJson(),
-                    e.getSupportsAudioInput(), e.getSupportsReasoning()});
+                    e.getSupportsAudioInput(), e.getSupportsReasoning(), e.getSupportsVideoInput()});
         }
         if (e.getModelInfoKey() != null && !e.getModelInfoKey().isBlank()) {
             if (catalog.find(null, e.getModelInfoKey()).isEmpty()) {
@@ -1520,7 +1520,7 @@ public class DeploymentRegistry {
                 o[0] != null ? o[0] : i.vision(), o[1] != null ? o[1] : i.tools(), o[2] != null ? o[2] : i.json(),
                 i.cacheReadCost(), i.cacheWriteCost(), i.tierTokens(), i.inCostAbove(), i.outCostAbove(),
                 i.cacheReadCostAbove(), i.cacheWriteCostAbove(), i.imageCost(), i.charCost(), i.imageCostBySize(), o[4] != null ? o[4] : i.reasoning(), i.secondCost(), o[3] != null ? o[3] : i.audioInput(),
-                i.assistantPrefill(), i.audioInCost()));
+                i.assistantPrefill(), i.audioInCost(), o.length > 5 && o[5] != null ? o[5] : i.videoInput()));
     }
 
     /** Context window configured on the deployment a resolution points to, or null. */

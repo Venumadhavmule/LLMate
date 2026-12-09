@@ -4,7 +4,7 @@
 Usage: gen-model-catalog.py <litellm json> <output json>
 Keeps chat / embedding models of the providers LLMate has adapters for, keyed "<llmate provider>/<model>".
 Tier (prompt tokens above tierTokens): inCostAbove, outCostAbove, cacheReadCostAbove, cacheWriteCostAbove.
-Fields: in (max input tokens), inCost / outCost / cacheReadCost / cacheWriteCost (USD per million tokens), mode, vision, tools, json, audioInput, reasoning (the last two only when stated), imageCost (per image), charCost (per million characters), secondCost (per second), audioInCost (audio-transcription models: audio input token, per million); image / speech / transcription models keep their LiteLLM mode.
+Fields: in (max input tokens), inCost / outCost / cacheReadCost / cacheWriteCost (USD per million tokens), mode, vision, tools, json, audioInput, videoInput, reasoning (the last three only when stated), imageCost (per image), charCost (per million characters), secondCost (per second), audioInCost (audio-transcription models: audio input token, per million); image / speech / transcription models keep their LiteLLM mode.
 """
 import json, sys
 
@@ -67,6 +67,8 @@ for key, v in src.items():
     # tri-state flags: written only when LiteLLM states them (absent = unknown = allowed)
     if isinstance(v.get("supports_audio_input"), bool):
         e["audioInput"] = v["supports_audio_input"]
+    if isinstance(v.get("supports_video_input"), bool):
+        e["videoInput"] = v["supports_video_input"]
     if isinstance(v.get("supports_assistant_prefill"), bool):
         e["assistantPrefill"] = v["supports_assistant_prefill"]
     if isinstance(v.get("supports_reasoning"), bool):
