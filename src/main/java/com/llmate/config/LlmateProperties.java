@@ -225,6 +225,9 @@ public class LlmateProperties {
         private RetryConfig retry = new RetryConfig();
         /** Cooldown of failing fallback targets (see {@link CooldownConfig}). */
         private CooldownConfig cooldown = new CooldownConfig();
+        private HealthCheckConfig healthCheck = new HealthCheckConfig();
+        public HealthCheckConfig getHealthCheck() { return healthCheck; }
+        public void setHealthCheck(HealthCheckConfig v) { this.healthCheck = v == null ? new HealthCheckConfig() : v; }
         /** Default model per provider when only a provider id is given. Overrides the built-in table. */
         private Map<String, String> providerDefaultModels = defaultProviderModels();
 
@@ -287,6 +290,21 @@ public class LlmateProperties {
         public void setAffinityEnabled(boolean v) { this.affinityEnabled = v; }
         public java.time.Duration getAffinityTtl() { return affinityTtl; }
         public void setAffinityTtl(java.time.Duration v) { this.affinityTtl = v; }
+
+        /**
+         * Complexity router (LiteLLM {@code complexity_router}). A chat request whose model equals
+         * {@code complexity-model} (default {@code auto}) is classified from its last user message and sent to the
+         * model named by {@code complexity-tiers.<simple|medium|complex|reasoning>} (a group, alias or provider/model).
+         */
+        private boolean complexityEnabled = false;
+        private String complexityModel = "auto";
+        private Map<String, String> complexityTiers = new HashMap<>();
+        public boolean isComplexityEnabled() { return complexityEnabled; }
+        public void setComplexityEnabled(boolean v) { this.complexityEnabled = v; }
+        public String getComplexityModel() { return complexityModel; }
+        public void setComplexityModel(String v) { this.complexityModel = v; }
+        public Map<String, String> getComplexityTiers() { return complexityTiers; }
+        public void setComplexityTiers(Map<String, String> v) { this.complexityTiers = v == null ? new HashMap<>() : v; }
 
         /** Tags applied to chat requests that carry no {@code providerOptions.tags} (LiteLLM default tags). */
         private java.util.List<String> defaultTags = new java.util.ArrayList<>();
@@ -360,6 +378,20 @@ public class LlmateProperties {
         public void setFallbacks(List<String> v) {
             this.fallbacks = v;
         }
+    }
+
+    /** Background health checks (LiteLLM health-check routing). Off by default. */
+    public static class HealthCheckConfig {
+        private boolean enabled = false;
+        private java.time.Duration interval = java.time.Duration.ofSeconds(30);
+        /** A provider found unhealthy is skipped as a candidate for {@code interval x staleness-factor}. */
+        private int stalenessFactor = 2;
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean v) { this.enabled = v; }
+        public java.time.Duration getInterval() { return interval; }
+        public void setInterval(java.time.Duration v) { this.interval = v; }
+        public int getStalenessFactor() { return stalenessFactor; }
+        public void setStalenessFactor(int v) { this.stalenessFactor = Math.max(1, v); }
     }
 
     /** Cooldown of failing targets (LiteLLM {@code cooldown_time}, {@code allowed_fails}). */

@@ -105,6 +105,7 @@ public class LlmGateway {
     private final DoubleSupplier random;
     private final ContextWindowCheck contextWindow;
     private final Cooldowns cooldowns;
+    private com.llmate.routing.HealthChecker healthChecker;
 
     /** Blocking sleep, injectable so tests do not wait. */
     @FunctionalInterface
@@ -158,6 +159,10 @@ public class LlmGateway {
                         cooldowns.markSolo(d.id());
                     }
                 }));
+        if (props.getRouting().getHealthCheck().isEnabled()) {
+            healthChecker = new com.llmate.routing.HealthChecker(registry, cooldowns, props);
+            healthChecker.start();
+        }
         this.contextWindow = new ContextWindowCheck(props.getRouting().getMaxInputTokens(),
                 props.getRouting().getContextWindowTolerance());
 
@@ -236,6 +241,13 @@ public class LlmGateway {
     }
 
     /** Failure memory (disabled unless {@code llmate.routing.cooldown.enabled}). */
+    @jakarta.annotation.PreDestroy
+    void stopHealthChecker() {
+        if (healthChecker != null) {
+            healthChecker.close();
+        }
+    }
+
     public Cooldowns cooldowns() {
         return cooldowns;
     }
@@ -414,7 +426,7 @@ public class LlmGateway {
         long start = System.currentTimeMillis();
 
         // 1. Pre-process through all filters
-        LlmChatRequest processed = applyPreProcessors(request);
+        LlmChatRequest processed = router.preRoute(applyPreProcessors(request));
 
         // 2. Route to a concrete provider + model
         ProviderResolution primary = router.resolve(processed);
@@ -573,7 +585,7 @@ public class LlmGateway {
      * assistant prefix.
      */
     public Flux<LlmStreamChunk> chatStreamWithFallback(LlmChatRequest request) {
-        LlmChatRequest processed = applyPreProcessors(request);
+        LlmChatRequest processed = router.preRoute(applyPreProcessors(request));
         ProviderResolution primary = router.resolve(processed);
         CallState st = new CallState(processed, router.lookupKeys(processed, primary),
                 processed.getModel() != null ? processed.getModel() : primary.describe());

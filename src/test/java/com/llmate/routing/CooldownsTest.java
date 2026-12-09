@@ -122,6 +122,38 @@ class CooldownsTest {
     }
 
     @Test
+    void healthCheckMarksAnUnhealthyProviderAsCoolingAndClearsItWhenBack() {
+        FakeAdapter openai = new FakeAdapter("openai").thenOk("x");
+        FakeAdapter ollama = new FakeAdapter("ollama").thenOk("y");
+        Rig r = new Rig().configure(p -> p.getRouting().getHealthCheck().setEnabled(true)).build(openai, ollama);
+        HealthChecker hc = new HealthChecker(r.registry, r.gateway.cooldowns(), r.props);
+        ollama.available = false;
+        hc.runOnce();
+        assertThat(r.gateway.cooldowns().isCoolingDown("ollama/llama3.2")).isTrue();
+        assertThat(r.gateway.cooldowns().isCoolingDown("openai/gpt-4o")).isFalse();
+        ollama.available = true;
+        hc.runOnce();
+        assertThat(r.gateway.cooldowns().isCoolingDown("ollama/llama3.2")).isFalse();
+    }
+
+    @Test
+    void withHealthChecksTheFallbackListUsesTheStoredResultNotAProbe() {
+        FakeAdapter openai = new FakeAdapter("openai").thenOk("x");
+        FakeAdapter ollama = new FakeAdapter("ollama").thenOk("y");
+        ollama.available = false;                       // a probe would say "down" ...
+        Rig r = new Rig().configure(p -> {
+            p.getRouting().getHealthCheck().setEnabled(true);
+            p.getRouting().setDefaultProvider("openai");
+            p.getRouting().setDefaultModel("m");
+            p.getRouting().setFallbacks(List.of("ollama/llama3.2"));
+        }).build(openai, ollama);
+        // ... but no check has run yet, so the stored state says healthy and the entry is used
+        assertThat(r.router.resolveFallbacks()).extracting(ProviderResolution::describe).containsExactly("ollama/llama3.2");
+        new HealthChecker(r.registry, r.gateway.cooldowns(), r.props).runOnce();
+        assertThat(r.router.resolveFallbacks()).isEmpty();
+    }
+
+    @Test
     void disabledByDefaultRecordsNothing() {
         Rig r = new Rig().build(new FakeAdapter("openai").thenOk("x"));
         r.gateway.cooldowns().onFailure("k", err(429, LlmFailureKind.RATE_LIMIT));

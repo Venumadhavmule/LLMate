@@ -526,4 +526,38 @@ class DeploymentGroupTest {
         r[0] = 0.9;
         assertThat(router.resolve(req).describe()).isEqualTo("g-2/m-b");
     }
+
+    @Test
+    void complexityRouterRewritesOnlyTheTriggerModel() {
+        Setup s = new Setup(0.1, entry("fast", "m-a", 1), entry("big", "m-b", 1));
+        var routing = s.props.getRouting();
+        routing.setComplexityEnabled(true);
+        routing.getComplexityTiers().put("simple", "fast");
+        routing.getComplexityTiers().put("complex", "big");
+        routing.getComplexityTiers().put("reasoning", "big");
+        var hello = com.llmate.model.LlmChatRequest.builder().model("auto").userMessage("hello").build();
+        assertThat(s.router.preRoute(hello).getModel()).isEqualTo("fast");
+        var hard = com.llmate.model.LlmChatRequest.builder().model("AUTO")
+                .userMessage("Prove step by step, derive the general case, analyze the trade-off and the architecture ```def f(): pass```").build();
+        assertThat(s.router.preRoute(hard).getModel()).isEqualTo("big");
+        var other = com.llmate.model.LlmChatRequest.builder().model("big").userMessage("hello").build();
+        assertThat(s.router.preRoute(other)).isSameAs(other);
+        routing.setComplexityEnabled(false);
+        assertThat(s.router.preRoute(hello)).isSameAs(hello);
+    }
+
+    @Test
+    void preRoutingHooksRunBeforeTheComplexityRouter() {
+        Setup s = new Setup(0.1, entry("fast", "m-a", 1), entry("big", "m-b", 1));
+        s.props.getRouting().setComplexityEnabled(true);
+        s.props.getRouting().getComplexityTiers().put("simple", "fast");
+        s.router.setPreRoutingHooks(List.of(r -> r.getModel().equals("auto") && ComplexityRouter.lastUserText(r).contains("VIP")
+                ? java.util.Optional.of("big") : java.util.Optional.empty()));
+        assertThat(s.router.preRoute(com.llmate.model.LlmChatRequest.builder().model("auto").userMessage("VIP hello").build()).getModel())
+                .isEqualTo("big");
+        assertThat(s.router.preRoute(com.llmate.model.LlmChatRequest.builder().model("auto").userMessage("hello").build()).getModel())
+                .isEqualTo("fast");
+        assertThat(s.router.preRoute(com.llmate.model.LlmChatRequest.builder().provider("openai").model("auto").userMessage("VIP").build()).getModel())
+                .isEqualTo("auto");
+    }
 }

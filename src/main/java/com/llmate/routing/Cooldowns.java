@@ -45,7 +45,12 @@ public final class Cooldowns {
     /** Per key: {minuteStart, requests, failures}; not cleared by a success (LiteLLM per-minute counters). */
     private final Map<String, long[]> minute = new ConcurrentHashMap<>();
 
+    /** Provider id (lower case) to the instant until which a health check found it unhealthy. */
+    private final Map<String, Long> unhealthy = new ConcurrentHashMap<>();
+    private final boolean healthRouting;
+
     public Cooldowns(LlmateProperties props) {
+        this.healthRouting = props.getRouting().getHealthCheck().isEnabled();
         LlmateProperties.CooldownConfig c = props.getRouting().getCooldown();
         this.enabled = c.isEnabled();
         this.allowedFails = Math.max(0, c.getAllowedFails());
@@ -187,7 +192,40 @@ public final class Cooldowns {
         }
     }
 
+    /**
+     * Result of a health check on a provider / deployment id: unhealthy ones are treated as cooling down for
+     * {@code ttl}; a healthy result clears the mark. No effect unless health-check routing is enabled.
+     */
+    public void markProviderHealth(String providerId, boolean healthy, Duration ttl) {
+        String id = providerId.toLowerCase(java.util.Locale.ROOT);
+        if (healthy) {
+            unhealthy.remove(id);
+        } else {
+            unhealthy.put(id, clockMillis.getAsLong() + ttl.toMillis());
+        }
+    }
+
+    private boolean providerUnhealthy(String key) {
+        if (!healthRouting || unhealthy.isEmpty()) {
+            return false;
+        }
+        int slash = key.indexOf('/');
+        String id = (slash < 0 ? key : key.substring(0, slash)).toLowerCase(java.util.Locale.ROOT);
+        Long u = unhealthy.get(id);
+        if (u == null) {
+            return false;
+        }
+        if (clockMillis.getAsLong() >= u) {
+            unhealthy.remove(id, u);
+            return false;
+        }
+        return true;
+    }
+
     public boolean isCoolingDown(String key) {
+        if (providerUnhealthy(key)) {
+            return true;
+        }
         if (!enabled) {
             return false;
         }

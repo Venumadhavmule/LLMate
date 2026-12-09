@@ -116,6 +116,42 @@ public class LlmRouter {
         return resolve(request.getProvider(), request.getModel());
     }
 
+    private volatile List<PreRoutingHook> hooks = List.of();
+
+    /** Spring injects every {@link PreRoutingHook} bean (none is required). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setPreRoutingHooks(List<PreRoutingHook> hooks) {
+        this.hooks = hooks == null ? List.of() : List.copyOf(hooks);
+    }
+
+    /**
+     * Pre-routing hook: a request for the complexity trigger model gets the model of its complexity tier. Other
+     * requests (or a disabled / unconfigured router) are returned unchanged.
+     */
+    public LlmChatRequest preRoute(LlmChatRequest request) {
+        if (request.getProvider() == null) {
+            for (PreRoutingHook hook : hooks) {
+                Optional<String> target = hook.route(request);
+                if (target.isPresent() && !target.get().isBlank()) {
+                    log.debug("Router [pre-routing hook]: '{}' -> {}", request.getModel(), target.get());
+                    return request.withProviderAndModel(null, target.get().trim());
+                }
+            }
+        }
+        var routing = props.getRouting();
+        if (!routing.isComplexityEnabled() || request.getProvider() != null || request.getModel() == null
+                || !request.getModel().equalsIgnoreCase(routing.getComplexityModel())) {
+            return request;
+        }
+        var tier = ComplexityRouter.classify(ComplexityRouter.lastUserText(request));
+        String model = ComplexityRouter.modelFor(tier, routing.getComplexityTiers());
+        if (model == null) {
+            return request;
+        }
+        log.debug("Router [complexity]: '{}' -> {} -> {}", request.getModel(), tier, model);
+        return request.withProviderAndModel(null, model);
+    }
+
     /** {@code providerOptions.session_id}, or null. */
     public static String sessionId(LlmChatRequest request) {
         Object v = request.getProviderOptions() == null ? null : request.getProviderOptions().get("session_id");
@@ -322,7 +358,7 @@ public class LlmRouter {
         // ── Step 4: legacy fallback list / "*" chain, first available ──
         for (String entry : defaultChain()) {
             Optional<ProviderResolution> r = resolveTarget(entry);
-            if (r.isPresent() && r.get().adapter().isAvailable()) {
+            if (r.isPresent() && usable(r.get().adapter(), r.get().describe())) {
                 log.debug("Router [fallback]: using {}", r.get().describe());
                 return r.get();
             }
@@ -477,12 +513,23 @@ public class LlmRouter {
             String fbProvider = parts[0];
             String fbModel = parts[1];
             registry.find(fbProvider).ifPresent(adapter -> {
-                if (adapter.isAvailable()) {
+                if (usable(adapter, fbProvider + "/" + fbModel)) {
                     resolutions.add(new ProviderResolution(adapter, fbProvider, fbModel));
                 }
             });
         }
         return resolutions;
+    }
+
+    /**
+     * Whether a fallback-list candidate may be used. With background health checks the answer comes from the
+     * stored result (no probe on the request path); otherwise the adapter is probed synchronously, as before.
+     */
+    private boolean usable(LlmProviderAdapter adapter, String key) {
+        if (props.getRouting().getHealthCheck().isEnabled()) {
+            return !coolingDown.test(key);
+        }
+        return adapter.isAvailable();
     }
 
     private String deduceProviderFromModel(String model) {
