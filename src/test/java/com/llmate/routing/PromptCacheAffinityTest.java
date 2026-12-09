@@ -51,10 +51,66 @@ class PromptCacheAffinityTest {
     }
 
     @Test
+    void prefixIsPinnedOnlyAfterACallThatUsedTheProviderCache() {
+        LlmRouter r = router(true, 0.1); // a plain pick takes claude-1 (m-a)
+        String system = "You are a careful assistant. ".repeat(10);
+        LlmChatRequest first = req(system, "q1");
+        ProviderResolution b = r.deployments().byId("claude-2").orElseThrow();
+        // a resolve before the call does not pin the prefix
+        assertThat(r.resolve(first).describe()).isEqualTo("claude-1/m-a");
+        assertThat(r.resolve(req(system, "q2")).describe()).isEqualTo("claude-1/m-a");
+        // a served call with no cache tokens does not pin either
+        r.rePin(first, b, com.llmate.model.LlmUsage.of(100, 10));
+        assertThat(r.resolve(req(system, "q3")).describe()).isEqualTo("claude-1/m-a");
+        // a call that wrote the cache pins it to the deployment that served it
+        r.rePin(first, b, new com.llmate.model.LlmUsage(100, 10, 110, 0, 90, 0));
+        assertThat(r.resolve(req(system, "q4")).describe()).isEqualTo("claude-2/m-b");
+    }
+
+    @Test
     void shortPrefixAndDisabledFlagDoNothing() {
         LlmRouter r = router(true, 0.1);
         assertThat(r.affinityKey(req("short", "q"))).isNull();
         LlmRouter off = router(false, 0.1);
         assertThat(off.affinityKey(req("x".repeat(500), "q"))).isNull();
+    }
+
+    @Test
+    void affinityGroupsNarrowTheChecksOfOneGroup() {
+        LlmateProperties props = new LlmateProperties();
+        props.getRouting().setAffinityEnabled(true);
+        props.getRouting().setPromptCacheAffinity(true);
+        props.getRouting().setPromptCacheMinChars(100);
+        props.getRouting().getAffinityGroups().put("claude", List.of("prompt-caching"));
+        props.getRouting().getAffinityGroups().put("other", List.of("session"));
+        props.setModelList(new ArrayList<>(List.of(entry("m-a"), entry("m-b"))));
+        DeploymentRegistry dr = new DeploymentRegistry(props, new ProviderRegistry(List.of()),
+                List.of(new DeploymentGroupTest.FakeFactory()), () -> 0.1);
+        LlmRouter r = new LlmRouter(new ProviderRegistry(List.of()), props, dr);
+        LlmChatRequest withSession = LlmChatRequest.builder().model("claude")
+                .messages(List.of(new LlmMessage(MessageRole.SYSTEM, "s".repeat(200)), new LlmMessage(MessageRole.USER, "q")))
+                .providerOptions(java.util.Map.of("session_id", "abc")).build();
+        // claude: no session pin, but the prompt-prefix pin is kept
+        assertThat(r.affinityKey(withSession)).startsWith(DeploymentRegistry.PROMPT_KEY);
+        // other: only the session pin
+        LlmChatRequest otherWithSession = LlmChatRequest.builder().model("other")
+                .messages(withSession.getMessages()).providerOptions(java.util.Map.of("session_id", "abc")).build();
+        assertThat(r.affinityKey(otherWithSession)).isEqualTo("abc");
+        assertThat(r.affinityKey(LlmChatRequest.builder().model("other").messages(withSession.getMessages()).build())).isNull();
+        // a group not listed keeps both switches
+        LlmChatRequest plain = LlmChatRequest.builder().model("third").providerOptions(java.util.Map.of("session_id", "abc"))
+                .messages(withSession.getMessages()).build();
+        assertThat(r.affinityKey(plain)).isEqualTo("abc");
+    }
+
+    @Test
+    void unknownAffinityCheckFailsAtStartup() {
+        LlmateProperties props = new LlmateProperties();
+        props.getRouting().setAffinityEnabled(true);
+        props.getRouting().getAffinityGroups().put("claude", List.of("bogus"));
+        props.setModelList(new ArrayList<>(List.of(entry("m-a"))));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new DeploymentRegistry(props, new ProviderRegistry(List.of()),
+                List.of(new DeploymentGroupTest.FakeFactory()), () -> 0.1))
+                .hasMessageContaining("affinity-groups.claude");
     }
 }

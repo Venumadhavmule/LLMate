@@ -2,6 +2,8 @@ package com.llmate.filter;
 
 import com.llmate.model.LlmChatRequest;
 import com.llmate.model.LlmChatResponse;
+import com.llmate.routing.RoutingDecision;
+import com.llmate.routing.RoutingListener;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -25,7 +27,7 @@ import org.springframework.stereotype.Component;
  * Works out-of-the-box with Logback, Log4j2, and structured JSON logging.
  */
 @Component
-public class AuditLoggingFilter implements LlmRequestFilter {
+public class AuditLoggingFilter implements LlmRequestFilter, RoutingListener {
 
     private static final Logger log = LoggerFactory.getLogger(AuditLoggingFilter.class);
 
@@ -76,6 +78,15 @@ public class AuditLoggingFilter implements LlmRequestFilter {
                 ex.getMessage());
 
         clearMdc();
+    }
+
+    /** One audit line per call with the routing outcome: target served, attempts, fallback depth, retries, error, tier. */
+    @Override
+    public void onDecision(RoutingDecision d) {
+        log.info("LLMate ⇄ Route    | op={} requested={} served={} attempted={} fallbackDepth={} retries={} error={} tier={}",
+                d.operation(), d.requested(), d.served() != null ? d.served() : "none", d.attempted(),
+                d.fallbackDepth(), d.retries(), d.error() != null ? d.error() : "none",
+                d.complexityTier() != null ? d.complexityTier() : "none");
     }
 
     private void clearMdc() {

@@ -113,4 +113,29 @@ class AdmissionQueueTest {
         assertThrows(AdmissionQueue.TimedOut.class, () -> q.await("g", 0, 30, () -> true));
         q.await("g", 0, 30, () -> false);
     }
+
+    @Test
+    void queueGaugeFollowsTheWaitersOfEachGroup() throws Exception {
+        var reg = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        var beans = new org.springframework.beans.factory.support.StaticListableBeanFactory(java.util.Map.of("r", reg));
+        var aq = new AdmissionQueue();
+        new RoutingMetrics(beans.getBeanProvider(io.micrometer.core.instrument.MeterRegistry.class))
+                .bindQueueGauges(aq, List.of("g"));
+        assertEquals(0.0, reg.get("llmate.router.queue.waiting").tag("group", "g").gauge().value());
+        Thread t = new Thread(() -> {
+            try {
+                aq.await("g", 5, 1500, () -> true);
+            } catch (AdmissionQueue.TimedOut expected) {
+                // the wait runs out on purpose
+            }
+        });
+        t.start();
+        long until = System.currentTimeMillis() + 1000;
+        while (aq.waiting("g") == 0 && System.currentTimeMillis() < until) {
+            Thread.sleep(5);
+        }
+        assertEquals(1.0, reg.get("llmate.router.queue.waiting").tag("group", "g").gauge().value());
+        t.join();
+        assertEquals(0.0, reg.get("llmate.router.queue.waiting").tag("group", "g").gauge().value());
+    }
 }

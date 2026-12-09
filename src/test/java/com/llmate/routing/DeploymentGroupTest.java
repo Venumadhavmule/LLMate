@@ -389,6 +389,29 @@ class DeploymentGroupTest {
     }
 
     @Test
+    void maxSamplesAveragesTheLastNLatencies() {
+        var st = new DeploymentStats(() -> 0L);
+        st.setMaxSamples(2);
+        st.end("k", 100);
+        st.end("k", 300);
+        assertThat(st.latency("k")).isEqualTo(200.0);
+        st.end("k", 500); // window of 2: 100 drops out
+        assertThat(st.latency("k")).isEqualTo(400.0);
+        st.setMaxSamples(0); // back to the moving average (default)
+        assertThat(st.latency("k")).isEqualTo(-1.0);
+    }
+
+    @Test
+    void maxSamplesMustBeAWholeNumberAboveZero() {
+        for (double bad : new double[] {0, 1.5, -2}) {
+            Setup s = withStrategy("latency-based-routing", entry("g", "m-a", 1));
+            s.props.getRouting().getStrategyArgs().put("max-samples", bad);
+            assertThatThrownBy(() -> new DeploymentRegistry(s.props, new ProviderRegistry(List.of()), List.of(s.factory)))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("max-samples");
+        }
+    }
+
+    @Test
     void latencyBufferKeepsNearlyAsFastDeploymentsEligible() {
         for (double buffer : new double[] {0, 0.2}) {
             Setup s = new Setup(0.99, "latency-based-routing",
@@ -463,6 +486,71 @@ class DeploymentGroupTest {
         rg.setMembers(List.of("nope"));
         assertThatThrownBy(() -> new DeploymentRegistry(s.props, new ProviderRegistry(List.of()), List.of(new FakeFactory())))
                 .hasMessageContaining("unknown member");
+    }
+
+    @Test
+    void memberPrioritiesSetTheOrderOfEachMemberWithoutPriorityMode() {
+        var rg = new LlmateProperties.RoutingConfig.RoutingGroup();
+        rg.setName("all");
+        rg.setMembers(List.of("slow", "fast"));
+        // the list puts "slow" first, but the explicit priority makes "fast" the first tier
+        rg.setMemberPriorities(Map.of("fast", 1, "slow", 2));
+        Setup s = new Setup(0.99, entry("fast", "m-f", 1), entry("slow", "m-s", 1));
+        s.props.getModelList().forEach(e -> e.setId(null));
+        s.props.getRouting().setRoutingGroups(List.of(rg));
+        var dr = new DeploymentRegistry(s.props, new ProviderRegistry(List.of()), List.of(new FakeFactory()), () -> 0.99);
+        assertThat(dr.deployments("all")).extracting(Deployment::order).containsExactly(2, 1);
+        assertThat(dr.pick("all", k -> false).orElseThrow().describe()).isEqualTo("fast-1/m-f");
+
+        // a listed priority wins over the list position in priority mode too; the unlisted member follows it
+        rg.setPriorityMode(true);
+        rg.setMemberPriorities(Map.of("fast", 5));
+        var dr2 = new DeploymentRegistry(s.props, new ProviderRegistry(List.of()), List.of(new FakeFactory()), () -> 0.99);
+        assertThat(dr2.deployments("all")).extracting(Deployment::order).containsExactly(1, 5);
+    }
+
+    @Test
+    void memberPrioritiesMustNameAMemberAndBeAWholeNumber() {
+        for (Map<String, Integer> bad : List.of(Map.of("stranger", 1), Map.of("fast", 0))) {
+            var rg = new LlmateProperties.RoutingConfig.RoutingGroup();
+            rg.setName("all");
+            rg.setMembers(List.of("slow", "fast"));
+            rg.setMemberPriorities(bad);
+            Setup s = new Setup(0.99, entry("fast", "m-f", 1), entry("slow", "m-s", 1));
+            s.props.getModelList().forEach(e -> e.setId(null));
+            s.props.getRouting().setRoutingGroups(List.of(rg));
+            assertThatThrownBy(() -> new DeploymentRegistry(s.props, new ProviderRegistry(List.of()), List.of(new FakeFactory()), () -> 0.99))
+                    .hasMessageContaining("member-priorities");
+        }
+    }
+
+    @Test
+    void cacheOnlyDeploymentPricesOverlayTheCatalogueBasePrice() {
+        // catalogue: anthropic/claude-haiku-4-5 = in 1.0, out 5.0, cache read 0.1, cache write 1.25 per million
+        var plain = entry("h", "m-h", 1);
+        plain.setModelInfoKey("anthropic/claude-haiku-4-5");
+        var cached = entry("h", "m-c", 1);
+        cached.setModelInfoKey("anthropic/claude-haiku-4-5");
+        cached.setCacheReadCostPerMillion(0.05);
+        var s = new Setup(0.0, plain, cached);
+        var p = s.router.resolve(null, "h-2/m-c");
+        var prices = s.router.deployments().price(p).orElseThrow();
+        assertThat(prices[0]).isEqualTo(1.0);
+        assertThat(prices[1]).isEqualTo(5.0);
+        assertThat(prices[2]).isEqualTo(0.05);
+        assertThat(prices[3]).isEqualTo(1.25);
+        assertThat(s.router.deployments().priceSource(s.router.deployments().deployments("h").get(1))).isEqualTo("deployment");
+        // no cache override: the catalogue prices are unchanged
+        var same = s.router.deployments().price(s.router.resolve(null, "h-1/m-h")).orElseThrow();
+        assertThat(same[2]).isEqualTo(0.1);
+    }
+
+    @Test
+    void cacheOnlyPriceWithoutAnyBasePriceStaysUnpriced() {
+        var e = entry("h", "m-x", 1);
+        e.setCacheReadCostPerMillion(0.05);
+        var s = new Setup(0.0, e);
+        assertThat(s.router.deployments().price(s.router.resolve(null, "h-1/m-x"))).isEmpty();
     }
 
     @Test

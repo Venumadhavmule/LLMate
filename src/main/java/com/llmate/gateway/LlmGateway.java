@@ -234,6 +234,9 @@ public class LlmGateway {
                     }
                 }));
         metrics.bindCooldownGauges(cooldowns, router.deployments());
+        if (props.getRouting().getQueue().isEnabled()) {
+            metrics.bindQueueGauges(router.admission(), router.deployments().groups());
+        }
         if (props.getRouting().getHealthCheck().isEnabled()) {
             healthChecker = new com.llmate.routing.HealthChecker(registry, cooldowns, props,
                     router.deployments()::healthCheckDisabled);
@@ -655,7 +658,7 @@ public class LlmGateway {
             primaryError = ex;
             LlmFailureKind kind = ex.failureKind();
             ProviderResolution from = primary;
-            for (ProviderResolution next : failoverTargets(kind, keys, primary, st.attempted, capable(st.processed), router.effectiveTags(st.processed))) {
+            for (ProviderResolution next : failoverTargets(kind, keys, primary, st.attempted, chatUsable(capable(st.processed)), router.effectiveTags(st.processed))) {
                 boolean repick = st.repick && next.group() != null && next.group().equals(from.group());
                 st.repick = false;
                 if (!repick && st.fallbackDepth >= fallbackChains.maxFallbacks()) {
@@ -681,7 +684,7 @@ public class LlmGateway {
         }
 
         if (response != null) {
-            router.rePin(st.processed, served);
+            router.rePin(st.processed, served, response.getUsage());
         }
         logDecision(st, primary, response == null ? null : served, primaryError, response == null ? null : response.getUsage());
         if (response == null) {
@@ -883,6 +886,11 @@ public class LlmGateway {
     }
 
     /** With {@code capability-check}: a predicate keeping the targets that can serve {@code r}; null (no filter) otherwise. */
+    /** A chat failover target must serve chat ({@code supported-endpoints}) and pass the capability predicate, when set. */
+    private java.util.function.Predicate<ProviderResolution> chatUsable(java.util.function.Predicate<ProviderResolution> capable) {
+        return r -> router.deployments().serves(r.resolvedProvider(), LlmCapability.CHAT) && (capable == null || capable.test(r));
+    }
+
     private java.util.function.Predicate<ProviderResolution> capable(LlmChatRequest r) {
         if (!props.getRouting().isCapabilityCheck()) {
             return null;
@@ -1128,7 +1136,7 @@ public class LlmGateway {
     private void logStreamDecision(CallState st, ProviderResolution primary, ProviderResolution served,
                                    LlmException error, com.llmate.model.LlmUsage usage) {
         if (error == null) {
-            router.rePin(st.processed, served);
+            router.rePin(st.processed, served, usage);
         }
         logDecision(st, primary, served, error, usage);
     }
@@ -1333,8 +1341,14 @@ public class LlmGateway {
             } else {
                 firstError.addSuppressed(failure);
             }
+            // after content was sent, the next target continues from the partial text as an assistant prefix
+            java.util.function.Predicate<ProviderResolution> usable = chatUsable(capable(st.processed));
+            if (contentSent) {
+                java.util.function.Predicate<ProviderResolution> base = usable;
+                usable = t -> router.deployments().canTakeAssistantPrefill(t.resolvedProvider()) && (base == null || base.test(t));
+            }
             for (ProviderResolution nx : failoverTargets(firstError.failureKind(), st.keys, target,
-                    st.attempted, capable(st.processed), router.effectiveTags(st.processed))) {
+                    st.attempted, usable, router.effectiveTags(st.processed))) {
                 if (repick && nx.group() != null && nx.group().equals(target.group())) {
                     log.warn("LLMate stream re-pick: {} -> {} after {} (no wait)", target.describe(), nx.describe(),
                             failure.failureKind());
@@ -1605,14 +1619,16 @@ public class LlmGateway {
     }
 
     private OpResult<LlmEmbeddingResponse> embedUncached(LlmEmbeddingRequest request, Integer numRetries, Double timeout, Set<String> tags) {
-        return callOpMeta(LlmCapability.EMBEDDINGS, request.getProvider(), request.getModel(), numRetries, timeout, tags, r -> {
+        int inputs = request.getInputs() == null ? 0 : request.getInputs().size();
+        return router.deployments().withBatchSize(inputs, () -> callOpMeta(LlmCapability.EMBEDDINGS, request.getProvider(),
+                request.getModel(), numRetries, timeout, tags, r -> {
             if (request.getModel() == null || request.getModel().isBlank()) {
                 // legacy behaviour: a provider alone resolves to that provider's default model
                 r = router.resolve(request.getProvider(), null);
             }
             return r.adapter().embed(new LlmEmbeddingRequest(r.resolvedProvider(), r.resolvedModel(),
                     request.getInputs(), request.getTenantId()));
-        });
+        }));
     }
 
     public LlmEmbeddingResponse embed(LlmEmbeddingRequest request) {

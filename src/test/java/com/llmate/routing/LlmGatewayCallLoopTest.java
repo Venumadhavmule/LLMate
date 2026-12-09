@@ -1,5 +1,6 @@
 package com.llmate.routing;
 
+import com.llmate.config.LlmateProperties;
 import com.llmate.exception.*;
 import com.llmate.gateway.LlmGateway;
 import com.llmate.model.LlmChatRequest;
@@ -453,5 +454,110 @@ class LlmGatewayCallLoopTest {
         var msgs = b.calls.get(0).getMessages();
         assertThat(msgs.get(msgs.size() - 1).getContent()).isEqualTo("par");
         assertThat(msgs.get(msgs.size() - 1).getRole().name()).isEqualTo("ASSISTANT");
+    }
+
+    @Test
+    void midStreamFallbackSkipsASiblingThatCannotTakeAnAssistantPrefix() {
+        // group g: g-1 fails after content, g-2 refuses an assistant prefix, g-3 takes it
+        LlmateProperties props = new LlmateProperties();
+        props.getRouting().getRetry().setNumRetries(0);
+        props.getRouting().setMidStreamFallback(true);
+        var a = new LlmateProperties.ModelEntry();
+        a.setName("g"); a.setModel("m-a"); a.setBaseUrl("http://x");
+        var b = new LlmateProperties.ModelEntry();
+        b.setName("g"); b.setModel("m-b"); b.setBaseUrl("http://x");
+        b.setSupportsAssistantPrefill(false);
+        var c = new LlmateProperties.ModelEntry();
+        c.setName("g"); c.setModel("m-c"); c.setBaseUrl("http://x");
+        props.setModelList(new java.util.ArrayList<>(List.of(a, b, c)));
+        Map<String, FakeAdapter> made = new java.util.HashMap<>();
+        var factory = new com.llmate.provider.ProviderClientFactory() {
+            public String providerType() { return "openai-compatible"; }
+            public com.llmate.provider.LlmProviderAdapter create(com.llmate.routing.Deployment d) {
+                return made.computeIfAbsent(d.id(), FakeAdapter::new);
+            }
+        };
+        var registry = new com.llmate.provider.ProviderRegistry(List.of());
+        var deployments = new DeploymentRegistry(props, registry, List.of(factory), () -> 0.0);
+        var router = new LlmRouter(registry, props, deployments);
+        made.get("g-1").thenStream(() -> Flux.concat(
+                Flux.just(LlmStreamChunk.token("s", "g-1", "m", "par")), Flux.error(err.server())));
+        made.get("g-3").thenStream(() -> tokens("g-3", "tial"));
+        var gateway = new LlmGateway(router, registry, List.<com.llmate.filter.LlmRequestFilter>of(),
+                new com.llmate.memory.LlmChatMemoryService(), props, new RetryPolicy(props), RoutingMetrics.none(),
+                d -> { }, () -> 0.0);
+        gateway.chatStream(request(null, "g")).collectList().block(Duration.ofSeconds(5));
+        assertThat(made.get("g-2").calls).isEmpty();
+        var msgs = made.get("g-3").calls.get(0).getMessages();
+        assertThat(msgs.get(msgs.size() - 1).getContent()).isEqualTo("par");
+    }
+
+    @Test
+    void chatFailoverSkipsASiblingThatDoesNotServeChat() {
+        // group g: g-1 fails, g-2 serves only embeddings, g-3 serves chat: the chat failover must land on g-3
+        LlmateProperties props = new LlmateProperties();
+        props.getRouting().getRetry().setNumRetries(0);
+        var a = new LlmateProperties.ModelEntry();
+        a.setName("g"); a.setModel("m-a"); a.setBaseUrl("http://x");
+        var b = new LlmateProperties.ModelEntry();
+        b.setName("g"); b.setModel("m-b"); b.setBaseUrl("http://x");
+        b.setSupportedEndpoints(new java.util.LinkedHashSet<>(List.of("embeddings")));
+        var c = new LlmateProperties.ModelEntry();
+        c.setName("g"); c.setModel("m-c"); c.setBaseUrl("http://x");
+        props.setModelList(new java.util.ArrayList<>(List.of(a, b, c)));
+        Map<String, FakeAdapter> made = new java.util.HashMap<>();
+        var factory = new com.llmate.provider.ProviderClientFactory() {
+            public String providerType() { return "openai-compatible"; }
+            public com.llmate.provider.LlmProviderAdapter create(com.llmate.routing.Deployment d) {
+                return made.computeIfAbsent(d.id(), FakeAdapter::new);
+            }
+        };
+        var registry = new com.llmate.provider.ProviderRegistry(List.of());
+        var deployments = new DeploymentRegistry(props, registry, List.of(factory), () -> 0.0);
+        var router = new LlmRouter(registry, props, deployments);
+        made.get("g-1").thenFail(err.server());
+        made.get("g-3").thenOk("from c");
+        var gateway = new LlmGateway(router, registry, List.<com.llmate.filter.LlmRequestFilter>of(),
+                new com.llmate.memory.LlmChatMemoryService(), props, new RetryPolicy(props), RoutingMetrics.none(),
+                d -> { }, () -> 0.0);
+        LlmChatResponse res = gateway.chat(request(null, "g"));
+        assertThat(res.firstContent()).isEqualTo("from c");
+        assertThat(made.get("g-2").calls).isEmpty();
+    }
+
+    @Test
+    void everyOrderTierOfTheGroupIsTriedBeforeTheCrossGroupChain() {
+        // g-1 and g-2 are tier 1, g-3 is tier 2 and serves; the chain target ollama must not be touched
+        LlmateProperties props = new LlmateProperties();
+        props.getRouting().getRetry().setNumRetries(0);
+        var a = new LlmateProperties.ModelEntry();
+        a.setName("g"); a.setModel("m-a"); a.setBaseUrl("http://x"); a.setOrder(1);
+        var b = new LlmateProperties.ModelEntry();
+        b.setName("g"); b.setModel("m-b"); b.setBaseUrl("http://x"); b.setOrder(1);
+        var c = new LlmateProperties.ModelEntry();
+        c.setName("g"); c.setModel("m-c"); c.setBaseUrl("http://x"); c.setOrder(2);
+        props.setModelList(new java.util.ArrayList<>(List.of(a, b, c)));
+        props.getRouting().getFallbackChains().put("*", List.of("ollama/llama3.2"));
+        Map<String, FakeAdapter> made = new java.util.HashMap<>();
+        var factory = new com.llmate.provider.ProviderClientFactory() {
+            public String providerType() { return "openai-compatible"; }
+            public com.llmate.provider.LlmProviderAdapter create(com.llmate.routing.Deployment d) {
+                return made.computeIfAbsent(d.id(), FakeAdapter::new);
+            }
+        };
+        var registry = new com.llmate.provider.ProviderRegistry(List.of());
+        var deployments = new DeploymentRegistry(props, registry, List.of(factory), () -> 0.0);
+        var router = new LlmRouter(registry, props, deployments);
+        made.get("g-1").thenFail(err.server());
+        made.get("g-2").thenFail(err.server());
+        made.get("g-3").thenOk("from tier 2");
+        var gateway = new LlmGateway(router, registry, List.<com.llmate.filter.LlmRequestFilter>of(),
+                new com.llmate.memory.LlmChatMemoryService(), props, new RetryPolicy(props), RoutingMetrics.none(),
+                d -> { }, () -> 0.0);
+        LlmChatResponse res = gateway.chat(request(null, "g"));
+        assertThat(res.firstContent()).isEqualTo("from tier 2");
+        assertThat(res.getServedBy()).isEqualTo("g-3/m-c");
+        assertThat(made.get("g-2").calls).hasSize(1);
+        assertThat(res.getFallbackDepth()).isEqualTo(2);
     }
 }

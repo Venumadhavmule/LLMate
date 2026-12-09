@@ -372,6 +372,24 @@ public class LlmController {
     // GET /api/v1/models — Routing table
     // ══════════════════════════════════════════════════════════
     /**
+     * The declared routing groups by name, with their members and priority settings, so {@code /models} marks which
+     * groups are unions of other groups (their deployments are also listed under {@code groups}).
+     */
+    static Map<String, Object> routingGroupsView(List<LlmateProperties.RoutingConfig.RoutingGroup> defs) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (var rg : defs) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("members", rg.getMembers());
+            m.put("priorityMode", rg.isPriorityMode());
+            if (!rg.getMemberPriorities().isEmpty()) {
+                m.put("memberPriorities", new LinkedHashMap<>(rg.getMemberPriorities()));
+            }
+            out.put(rg.getName(), m);
+        }
+        return out;
+    }
+
+    /**
      * Returns the current routing table: aliases, default provider/model,
      * fallbacks.
      * Useful for debugging routing issues without reading application.properties.
@@ -469,6 +487,7 @@ public class LlmController {
         }
         result.put("groupPricing", pricing);
         result.put("groups", groups);
+        result.put("routingGroups", routingGroupsView(routing.getRoutingGroups()));
         result.put("implicitDeployments", stats.implicitDeployments().stream().map(d -> Map.of(
                 "id", d.id(), "group", d.group(), "model", d.model(),
                 "coolingDown", gateway.cooldowns().isCoolingDown(d.id()))).toList());

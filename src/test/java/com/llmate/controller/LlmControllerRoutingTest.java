@@ -29,6 +29,22 @@ class LlmControllerRoutingTest {
     }
 
     @Test
+    void modelsMarksRoutingGroupsWithTheirMembersAndPriorities() {
+        var rg = new com.llmate.config.LlmateProperties.RoutingConfig.RoutingGroup();
+        rg.setName("all");
+        rg.setMembers(java.util.List.of("slow", "fast"));
+        rg.setPriorityMode(true);
+        rg.setMemberPriorities(java.util.Map.of("fast", 1));
+        @SuppressWarnings("unchecked")
+        var view = (java.util.Map<String, Object>) LlmController.routingGroupsView(java.util.List.of(rg)).get("all");
+        org.assertj.core.api.Assertions.assertThat(view)
+                .containsEntry("members", java.util.List.of("slow", "fast"))
+                .containsEntry("priorityMode", true)
+                .containsEntry("memberPriorities", java.util.Map.of("fast", 1));
+        org.assertj.core.api.Assertions.assertThat(LlmController.routingGroupsView(java.util.List.of())).isEmpty();
+    }
+
+    @Test
     void healthShowsSharedStoreState() throws Exception {
         var f = RouterTestSupportAccess.scripted("a", "hello");
         LlmController c = new LlmController(f.gateway(), f.registry(), f.props(), java.util.Optional.empty(), f.router());

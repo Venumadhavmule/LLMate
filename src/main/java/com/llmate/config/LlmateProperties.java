@@ -119,6 +119,10 @@ public class LlmateProperties {
         /** Tags for request tag routing (LiteLLM {@code tags}); the tag {@code default} marks the catch-all deployments. */
         private java.util.Set<String> tags = new java.util.LinkedHashSet<>();
 
+        /** Regexes a request tag must fully match to reach this deployment (LiteLLM {@code tag_regex}), in addition to {@code tags}. */
+        private java.util.List<String> tagRegex = new java.util.ArrayList<>();
+        public java.util.List<String> getTagRegex() { return tagRegex; }
+        public void setTagRegex(java.util.List<String> v) { this.tagRegex = v == null ? new java.util.ArrayList<>() : v; }
         public java.util.Set<String> getTags() { return tags; }
         public void setTags(java.util.Set<String> v) { this.tags = v == null ? new java.util.LinkedHashSet<>() : v; }
         public String getName() { return name; }
@@ -184,6 +188,14 @@ public class LlmateProperties {
         public void setSupportsTools(Boolean v) { this.supportsTools = v; }
         public Boolean getSupportsJson() { return supportsJson; }
         public void setSupportsJson(Boolean v) { this.supportsJson = v; }
+        /** {@code false}: this deployment cannot continue a partial answer as an assistant prefix (LiteLLM {@code supports_assistant_prefill}); a mid-stream fallback skips it. Unset = allowed. */
+        private Boolean supportsAssistantPrefill;
+        public Boolean getSupportsAssistantPrefill() { return supportsAssistantPrefill; }
+        public void setSupportsAssistantPrefill(Boolean v) { this.supportsAssistantPrefill = v; }
+        /** Largest number of inputs one embedding call may carry on this deployment (LiteLLM {@code max_batch_size}); a larger batch skips it. Unset = no limit. */
+        private Integer maxBatchSize;
+        public Integer getMaxBatchSize() { return maxBatchSize; }
+        public void setMaxBatchSize(Integer v) { this.maxBatchSize = v; }
         public Integer getMaxInputTokens() { return maxInputTokens; }
         public void setMaxInputTokens(Integer v) { this.maxInputTokens = v; }
         /** Largest completion this deployment can produce (LiteLLM {@code model_info.max_output_tokens}); shown in /models. */
@@ -558,7 +570,11 @@ public class LlmateProperties {
         /** Deployment selection inside a model group: simple-shuffle (default), least-busy, latency-based-routing. */
         private String strategy = "simple-shuffle";
 
-        /** Strategy arguments (LiteLLM {@code routing_strategy_args}); supported: {@code latency-buffer} (e.g. 0.1). */
+        /**
+         * Strategy arguments (LiteLLM {@code routing_strategy_args}); supported: {@code latency-buffer} (e.g. 0.1),
+         * {@code ttl} (seconds), {@code max-samples} (whole number: average of the last N latencies instead of the
+         * moving average).
+         */
         private Map<String, Double> strategyArgs = new java.util.LinkedHashMap<>();
         public Map<String, Double> getStrategyArgs() { return strategyArgs; }
         public void setStrategyArgs(Map<String, Double> v) { this.strategyArgs = v; }
@@ -624,10 +640,25 @@ public class LlmateProperties {
         public java.time.Duration getPromptCacheTtl() { return promptCacheTtl; }
         public void setPromptCacheTtl(java.time.Duration v) { this.promptCacheTtl = v; }
         private java.time.Duration affinityTtl = java.time.Duration.ofHours(1);
+        /**
+         * Tenant affinity (LiteLLM API-key affinity, keyed by the request's {@code tenantId}): a request with no session
+         * and no long prompt prefix is pinned to the deployment that served its tenant, for {@code affinity-ttl}. Off by
+         * default; a group's {@code affinity-groups} list must name {@code tenant} to use it.
+         */
+        private boolean tenantAffinity = false;
+        public boolean isTenantAffinity() { return tenantAffinity; }
+        public void setTenantAffinity(boolean v) { this.tenantAffinity = v; }
         public boolean isAffinityEnabled() { return affinityEnabled; }
         public void setAffinityEnabled(boolean v) { this.affinityEnabled = v; }
         public java.time.Duration getAffinityTtl() { return affinityTtl; }
         public void setAffinityTtl(java.time.Duration v) { this.affinityTtl = v; }
+        /**
+         * Per model group, the affinity checks it uses: {@code session}, {@code prompt-caching} (LiteLLM
+         * {@code model_group_affinity_config}). Still needs the global switch. A group not listed uses both.
+         */
+        private Map<String, List<String>> affinityGroups = new HashMap<>();
+        public Map<String, List<String>> getAffinityGroups() { return affinityGroups; }
+        public void setAffinityGroups(Map<String, List<String>> v) { this.affinityGroups = v == null ? new HashMap<>() : v; }
 
         /**
          * Complexity router (LiteLLM {@code complexity_router}). A chat request whose model equals
@@ -698,6 +729,13 @@ public class LlmateProperties {
             public void setMembers(java.util.List<String> v) { this.members = v; }
             public boolean isPriorityMode() { return priorityMode; }
             public void setPriorityMode(boolean v) { this.priorityMode = v; }
+            /**
+             * Explicit priority per member group (member name to {@code order}, 1 = first). A listed member's
+             * deployments get that order whatever the list position; the others follow {@code priorityMode}.
+             */
+            private java.util.Map<String, Integer> memberPriorities = new java.util.LinkedHashMap<>();
+            public java.util.Map<String, Integer> getMemberPriorities() { return memberPriorities; }
+            public void setMemberPriorities(java.util.Map<String, Integer> v) { this.memberPriorities = v; }
         }
 
         private Map<String, String> groupStrategy = new java.util.LinkedHashMap<>();

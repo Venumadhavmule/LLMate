@@ -21,6 +21,9 @@ public final class DeploymentStats {
     /** Per key: {moving average, time of the last sample}. */
     private final Map<String, double[]> latency = new ConcurrentHashMap<>();
     private volatile long latencyTtlMs;
+    /** Bounded window of the last samples per key ({ms, time}); used instead of the moving average when {@link #maxSamples} > 0. */
+    private final Map<String, ArrayDeque<double[]>> samples = new ConcurrentHashMap<>();
+    private volatile int maxSamples;
 
     /** Per-minute counters shared with the other instances (LiteLLM {@code global_router:...:rpm|tpm:HH-MM}); null = local only. */
     private volatile com.llmate.store.TieredCache shared;
@@ -114,8 +117,20 @@ public final class DeploymentStats {
         }
         if (latencyMillis >= 0) {
             long now = clock.getAsLong();
-            latency.compute(key, (k, cur) -> cur == null ? new double[] { latencyMillis, now }
-                    : new double[] { ALPHA * latencyMillis + (1 - ALPHA) * cur[0], now });
+            int max = maxSamples;
+            if (max > 0) {
+                samples.compute(key, (k, q) -> {
+                    ArrayDeque<double[]> w = q == null ? new ArrayDeque<>() : q;
+                    w.addLast(new double[] { latencyMillis, now });
+                    while (w.size() > max) {
+                        w.pollFirst();
+                    }
+                    return w;
+                });
+            } else {
+                latency.compute(key, (k, cur) -> cur == null ? new double[] { latencyMillis, now }
+                        : new double[] { ALPHA * latencyMillis + (1 - ALPHA) * cur[0], now });
+            }
         }
         onEnd.run();
     }
@@ -284,8 +299,36 @@ public final class DeploymentStats {
         this.latencyTtlMs = ttl == null ? 0 : ttl.toMillis();
     }
 
+    /**
+     * Keeps the last {@code n} latency samples per key and averages them instead of the moving average
+     * (LiteLLM {@code max_latency_list_size}); 0 = the moving average (default).
+     */
+    public void setMaxSamples(int n) {
+        this.maxSamples = Math.max(0, n);
+        if (n <= 0) {
+            samples.clear();
+        }
+    }
+
     /** Moving-average latency in ms, or -1 without a sample (or when the last one is older than the ttl). */
     public double latency(String key) {
+        int max = maxSamples;
+        if (max > 0) {
+            ArrayDeque<double[]> w = samples.get(key);
+            if (w == null) {
+                return -1;
+            }
+            synchronized (w) {
+                if (w.isEmpty() || (latencyTtlMs > 0 && clock.getAsLong() - (long) w.peekLast()[1] > latencyTtlMs)) {
+                    return -1;
+                }
+                double sum = 0;
+                for (double[] x : w) {
+                    sum += x[0];
+                }
+                return sum / w.size();
+            }
+        }
         double[] v = latency.get(key);
         if (v == null || (latencyTtlMs > 0 && clock.getAsLong() - (long) v[1] > latencyTtlMs)) {
             return -1;

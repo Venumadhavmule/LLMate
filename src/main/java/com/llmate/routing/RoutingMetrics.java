@@ -74,6 +74,20 @@ public class RoutingMetrics {
         }
     }
 
+    /**
+     * {@code llmate.router.queue.waiting{group}}: requests waiting in each group's admission line now. Only groups
+     * known at startup are listed (wildcard groups created later are not).
+     */
+    public void bindQueueGauges(AdmissionQueue queue, java.util.Collection<String> groups) {
+        if (registry == null) {
+            return;
+        }
+        for (String g : groups) {
+            io.micrometer.core.instrument.Gauge.builder("llmate.router.queue.waiting", queue,
+                    q -> q.waiting(g)).tag("group", g).register(registry);
+        }
+    }
+
     /** No-op instance for tests. */
     public static RoutingMetrics none() {
         return new RoutingMetrics(null, true);

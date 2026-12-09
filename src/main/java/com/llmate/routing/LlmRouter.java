@@ -161,7 +161,10 @@ public class LlmRouter {
             Optional<ProviderResolution> pinned = deployments.pinned(request.getModel(), session, coolingDown, tags);
             ProviderResolution r = pinned.isPresent() ? pinned.get()
                     : deployments.pick(request.getModel(), coolingDown, override, tags, weights).orElseThrow();
-            deployments.pin(request.getModel(), session, r);
+            // a prompt-prefix pin is written only after a call that used the provider's cache (see rePin)
+            if (!session.startsWith(DeploymentRegistry.PROMPT_KEY)) {
+                deployments.pin(request.getModel(), session, r);
+            }
             return r;
         }
         if ((override != null || !tags.isEmpty() || !weights.isEmpty()) && request.getProvider() == null && deployments.isGroup(request.getModel())) {
@@ -255,10 +258,23 @@ public class LlmRouter {
      */
     public String affinityKey(LlmChatRequest request) {
         String s = sessionId(request);
-        if (s != null && deployments.affinityEnabled()) {
+        if (s != null && deployments.affinityKindEnabled(request.getModel(), "session")) {
             return s;
         }
-        if (!deployments.promptCacheAffinity() || request.getMessages() == null || request.getMessages().size() < 2) {
+        String byPrompt = promptAffinityKey(request);
+        if (byPrompt != null) {
+            return byPrompt;
+        }
+        // the tenant is the coarsest key: it only applies when neither a session nor a long prompt prefix does
+        String tenant = request.getTenantId();
+        if (tenant != null && !tenant.isBlank() && deployments.affinityKindEnabled(request.getModel(), "tenant")) {
+            return DeploymentRegistry.TENANT_KEY + tenant.trim();
+        }
+        return null;
+    }
+
+    private String promptAffinityKey(LlmChatRequest request) {
+        if (!deployments.affinityKindEnabled(request.getModel(), "prompt-caching") || request.getMessages() == null || request.getMessages().size() < 2) {
             return null;
         }
         var msgs = request.getMessages();
@@ -290,6 +306,20 @@ public class LlmRouter {
         if (session != null && served != null && served.group() != null && request.getProvider() == null) {
             deployments.pin(served.group(), session, served);
         }
+    }
+
+    /**
+     * After a successful call: as {@link #rePin(LlmChatRequest, ProviderResolution)}, but a prompt-prefix pin is written
+     * only when the usage shows provider cache tokens (read or written). A deployment that caches nothing gains nothing
+     * from the pin, so the next request with that prefix is free to go anywhere.
+     */
+    public void rePin(LlmChatRequest request, ProviderResolution served, com.llmate.model.LlmUsage usage) {
+        String session = affinityKey(request);
+        if (session != null && session.startsWith(DeploymentRegistry.PROMPT_KEY)
+                && (usage == null || usage.getCachedTokens() + usage.getCacheCreationTokens() == 0)) {
+            return;
+        }
+        rePin(request, served);
     }
 
     /** Request tags, else the configured default tags (lower case). */

@@ -83,4 +83,26 @@ class CandidateFilterTest {
         assertThat(hops.get(3)).containsEntry("from", "b").containsEntry("depth", 2);
         assertThat(new FallbackChains(props).reach("zzz")).isEmpty();
     }
+
+    @Test
+    void tagRegexMatchesRequestTagsOnTheDeployment() {
+        LlmateProperties props = new LlmateProperties();
+        var a = entry("m-a");
+        var b = entry("m-b");
+        b.setTagRegex(List.of("team-.*"));
+        props.setModelList(new ArrayList<>(List.of(a, b)));
+        DeploymentRegistry r = new DeploymentRegistry(props, new ProviderRegistry(List.of()),
+                List.of(new DeploymentGroupTest.FakeFactory()), () -> 0.0);
+        assertThat(r.pick("g", k -> false, null, java.util.Set.of("team-x")).orElseThrow().describe()).isEqualTo("g-2/m-b");
+        assertThat(r.pick("g", k -> false, null, java.util.Set.of("TEAM-y")).orElseThrow().describe()).isEqualTo("g-2/m-b");
+        // no regex match: the whole group (never fails on tags alone)
+        assertThat(r.pick("g", k -> false, null, java.util.Set.of("other")).orElseThrow().describe()).isEqualTo("g-1/m-a");
+        var bad = entry("m-c");
+        bad.setTagRegex(List.of("(unclosed"));
+        LlmateProperties p2 = new LlmateProperties();
+        p2.setModelList(new ArrayList<>(List.of(bad)));
+        assertThatThrownBy(() -> new DeploymentRegistry(p2, new ProviderRegistry(List.of()),
+                List.of(new DeploymentGroupTest.FakeFactory()), () -> 0.0))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("tag-regex");
+    }
 }

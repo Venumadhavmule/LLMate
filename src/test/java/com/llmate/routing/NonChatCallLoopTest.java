@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static com.llmate.routing.RouterTestSupport.Rig;
@@ -146,5 +147,53 @@ class NonChatCallLoopTest {
         assertThat(res.retries()).isEqualTo(1);
         assertThat(sleeps).isEmpty();
         assertThat(res.servedBy()).endsWith("/e-b");
+    }
+
+    /** Gateway over an {@code emb} group of two deployments (ids emb-1, emb-2) with the given batch limits (null = none). */
+    private static com.llmate.gateway.LlmGateway batchGateway(Integer max1, Integer max2, Map<String, OpAdapter> made) {
+        var props = new com.llmate.config.LlmateProperties();
+        Integer[] maxes = {max1, max2};
+        for (int i = 0; i < 2; i++) {
+            var e = new com.llmate.config.LlmateProperties.ModelEntry();
+            e.setName("emb");
+            e.setModel("e-" + (i + 1));
+            e.setBaseUrl("http://x");
+            e.setMaxBatchSize(maxes[i]);
+            props.getModelList().add(e);
+        }
+        var factory = new com.llmate.provider.ProviderClientFactory() {
+            @Override public String providerType() { return "openai-compatible"; }
+            @Override public LlmProviderAdapter create(Deployment d) {
+                return made.computeIfAbsent(d.id(), id -> new OpAdapter(id, 0, LlmCapability.EMBEDDINGS));
+            }
+        };
+        var registry = new com.llmate.provider.ProviderRegistry(List.of());
+        var dr = new DeploymentRegistry(props, registry, List.of(factory), () -> 0.0); // 0.0 = first candidate
+        var router = new LlmRouter(registry, props, dr);
+        return new com.llmate.gateway.LlmGateway(router, registry, List.<com.llmate.filter.LlmRequestFilter>of(),
+                new com.llmate.memory.LlmChatMemoryService(), props, new RetryPolicy(props), RoutingMetrics.none(),
+                d -> { }, () -> 0.0);
+    }
+
+    @Test
+    void embeddingBatchSkipsTheDeploymentsWhoseMaxBatchSizeIsSmaller() {
+        var made = new java.util.LinkedHashMap<String, OpAdapter>();
+        var gateway = batchGateway(2, null, made); // emb-1 takes at most 2 inputs
+
+        gateway.embed(LlmEmbeddingRequest.of(null, "emb", List.of("1", "2")));
+        assertThat(made.get("emb-1").models).hasSize(1);
+
+        gateway.embed(LlmEmbeddingRequest.of(null, "emb", List.of("1", "2", "3")));
+        assertThat(made.get("emb-1").models).hasSize(1); // unchanged: too small for three inputs
+        assertThat(made.get("emb-2").models).hasSize(1);
+    }
+
+    @Test
+    void embeddingBatchWithNoFittingDeploymentIsRefused() {
+        var made = new java.util.LinkedHashMap<String, OpAdapter>();
+        var gateway = batchGateway(1, 2, made);
+        assertThatThrownBy(() -> gateway.embed(LlmEmbeddingRequest.of(null, "emb", List.of("1", "2", "3"))))
+                .isInstanceOf(com.llmate.exception.LlmNoProviderFoundException.class);
+        assertThat(made.values().stream().mapToInt(a -> a.models.size()).sum()).isZero();
     }
 }

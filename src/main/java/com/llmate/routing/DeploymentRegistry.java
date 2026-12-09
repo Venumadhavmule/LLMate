@@ -32,6 +32,8 @@ public class DeploymentRegistry {
     private final Map<String, Double> costs = new java.util.concurrent.ConcurrentHashMap<>();
     /** Separate input / output price per million tokens by deployment id. */
     private final Map<String, double[]> prices = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Deployments that set only cache prices: {cacheRead, cacheWrite}, overlaid on the catalogue's base price. */
+    private final Map<String, double[]> cacheOnlyPrices = new java.util.concurrent.ConcurrentHashMap<>();
     /** Per-deployment call timeout and first-chunk timeout by deployment id. */
     private final Map<String, Duration> timeouts = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, Duration> streamTimeouts = new java.util.concurrent.ConcurrentHashMap<>();
@@ -50,6 +52,43 @@ public class DeploymentRegistry {
     /** Deployment id to the capabilities it serves, when {@code supported-endpoints} is configured. */
     private final Map<String, Set<com.llmate.model.LlmCapability>> endpoints = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, Boolean> dropParams = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Deployment ids configured with {@code supports-assistant-prefill: false}. */
+    private final Set<String> noAssistantPrefill = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** Deployment id (lower case) to {@code max-batch-size}. */
+    private final Map<String, Integer> maxBatchSize = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Number of inputs of the embedding call being routed on this thread; null = not an embedding call. */
+    private final ThreadLocal<Integer> batchSize = new ThreadLocal<>();
+
+    /** Runs {@code call} with the batch size known, so deployments with a {@code max-batch-size} below it are skipped. */
+    public <T> T withBatchSize(int inputs, java.util.function.Supplier<T> call) {
+        Integer before = batchSize.get();
+        batchSize.set(inputs);
+        try {
+            return call.get();
+        } finally {
+            if (before == null) {
+                batchSize.remove();
+            } else {
+                batchSize.set(before);
+            }
+        }
+    }
+
+    /** Keeps the deployments whose {@code max-batch-size} fits the batch on this thread; none fitting = no provider. */
+    private List<Entry> fitBatch(String group, List<Entry> pool) {
+        Integer n = batchSize.get();
+        if (n == null || maxBatchSize.isEmpty()) {
+            return pool;
+        }
+        List<Entry> fit = pool.stream().filter(e -> {
+            Integer max = maxBatchSize.get(e.deployment().id().toLowerCase(Locale.ROOT));
+            return max == null || n <= max;
+        }).toList();
+        if (fit.isEmpty()) {
+            throw new com.llmate.exception.LlmNoProviderFoundException(null, group);
+        }
+        return fit;
+    }
     private final Set<String> noHealthCheck = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private volatile Map<String, List<Entry>> byGroup = new LinkedHashMap<>();
     /** User-declared wildcard entries ({@code name: "openai/*"}), most specific first. */
@@ -63,6 +102,8 @@ public class DeploymentRegistry {
     private int dynamicGroups;
     private final DoubleSupplier random;
     private final SelectionStrategy strategy;
+    /** Deployment id to its {@code tag-regex} patterns (only the deployments that have some). */
+    private final Map<String, List<java.util.regex.Pattern>> tagPatterns = new HashMap<>();
     private final String customName;
     private final Map<String, String> groupCustomNames = new HashMap<>();
     private volatile Map<String, DeploymentSelector> selectors = Map.of();
@@ -101,6 +142,7 @@ public class DeploymentRegistry {
     private final boolean weightedFailover;
     private final long affinityTtlMs;
     private final boolean promptCacheAffinity;
+    private final boolean tenantAffinity;
     private final long promptCacheTtlMs;
 
     record Entry(Deployment deployment, ProviderResolution resolution) { }
@@ -116,8 +158,11 @@ public class DeploymentRegistry {
         this.catalog = ModelCatalog.load(props.getRouting().isModelCatalogEnabled(), props.getRouting().getModelCatalogFile());
         this.affinityEnabled = props.getRouting().isAffinityEnabled();
         this.promptCacheAffinity = props.getRouting().isPromptCacheAffinity();
+        this.tenantAffinity = props.getRouting().isTenantAffinity();
         this.promptCacheTtlMs = props.getRouting().getPromptCacheTtl() == null ? 0 : props.getRouting().getPromptCacheTtl().toMillis();
         this.affinityTtlMs = props.getRouting().getAffinityTtl() == null ? 0 : props.getRouting().getAffinityTtl().toMillis();
+        props.getRouting().getAffinityGroups().forEach((g, kinds) ->
+                affinityKinds.put(g.toLowerCase(Locale.ROOT), parseAffinityKinds(g, kinds)));
         this.strategy = SelectionStrategy.parse(props.getRouting().getStrategy());
         this.customName = SelectionStrategy.customName(props.getRouting().getStrategy());
         Double lb = props.getRouting().getStrategyArgs().get("latency-buffer");
@@ -130,6 +175,11 @@ public class DeploymentRegistry {
             throw new IllegalStateException("llmate.routing.strategy-args.ttl must be >= 0");
         }
         stats.setLatencyTtl(ttl == null ? null : java.time.Duration.ofMillis((long) (ttl * 1000)));
+        Double maxSamples = props.getRouting().getStrategyArgs().get("max-samples");
+        if (maxSamples != null && (maxSamples < 1 || maxSamples != Math.floor(maxSamples))) {
+            throw new IllegalStateException("llmate.routing.strategy-args.max-samples must be a whole number >= 1");
+        }
+        stats.setMaxSamples(maxSamples == null ? 0 : maxSamples.intValue());
         this.endpointsFromCatalog = props.getRouting().isEndpointsFromCatalog();
         this.weightedFailover = props.getRouting().isWeightedFailover();
         props.getRouting().getGroupStrategy().forEach((g, v) ->
@@ -233,16 +283,31 @@ public class DeploymentRegistry {
                 throw new IllegalStateException("routing group '" + name + "' clashes with an existing group or provider");
             }
             List<Entry> union = new ArrayList<>();
+            Map<String, Integer> explicit = new HashMap<>();
+            rg.getMemberPriorities().forEach((m, p) -> explicit.put(m == null ? "" : m.trim().toLowerCase(Locale.ROOT), p));
+            for (var ep : explicit.entrySet()) {
+                if (!rg.getMembers().stream().anyMatch(m -> m != null && m.trim().equalsIgnoreCase(ep.getKey()))) {
+                    throw new IllegalStateException("routing group '" + name + "': member-priorities names '" + ep.getKey()
+                            + "', which is not a member");
+                }
+                if (ep.getValue() == null || ep.getValue() < 1) {
+                    throw new IllegalStateException("routing group '" + name + "': member-priorities of '" + ep.getKey()
+                            + "' must be a whole number >= 1");
+                }
+            }
             int priority = 0;
             for (String m : rg.getMembers()) {
                 priority++;
-                List<Entry> members = byGroup.get(m == null ? "" : m.trim().toLowerCase(Locale.ROOT));
+                String memberKey = m == null ? "" : m.trim().toLowerCase(Locale.ROOT);
+                List<Entry> members = byGroup.get(memberKey);
                 if (members == null) {
                     throw new IllegalStateException("routing group '" + name + "': unknown member group '" + m + "'");
                 }
                 for (Entry e : members) {
                     Deployment d = e.deployment();
-                    if (rg.isPriorityMode()) {
+                    if (explicit.containsKey(memberKey)) {
+                        d = d.toBuilder().order(explicit.get(memberKey)).build();
+                    } else if (rg.isPriorityMode()) {
                         d = d.toBuilder().order(priority).build();
                     }
                     var r = e.resolution();
@@ -298,6 +363,17 @@ public class DeploymentRegistry {
                 .build();
         java.time.Duration hardLimit = e.getTimeout() != null && !e.getTimeout().isNegative() && !e.getTimeout().isZero()
                 ? e.getTimeout() : null;
+        List<java.util.regex.Pattern> patterns = new ArrayList<>();
+        for (String rx : e.getTagRegex()) {
+            try {
+                patterns.add(java.util.regex.Pattern.compile(rx.trim(), java.util.regex.Pattern.CASE_INSENSITIVE));
+            } catch (java.util.regex.PatternSyntaxException ex) {
+                throw new IllegalStateException(where + ": invalid 'tag-regex' '" + rx + "': " + ex.getDescription(), ex);
+            }
+        }
+        if (!patterns.isEmpty()) {
+            tagPatterns.put(id, List.copyOf(patterns));
+        }
         LlmProviderAdapter adapter = f.create(d, hardLimit);
         providers.register(adapter);
         target.computeIfAbsent(group.toLowerCase(Locale.ROOT), k -> new ArrayList<>())
@@ -307,6 +383,15 @@ public class DeploymentRegistry {
                 throw new IllegalStateException(where + ": 'cost-per-million-tokens' must be >= 0");
             }
             costs.put(id, e.getCostPerMillionTokens());
+        }
+        if (e.getInputCostPerMillion() == null && e.getOutputCostPerMillion() == null
+                && (e.getCacheReadCostPerMillion() != null || e.getCacheWriteCostPerMillion() != null)) {
+            Double cr = e.getCacheReadCostPerMillion();
+            Double cw = e.getCacheWriteCostPerMillion();
+            if ((cr != null && cr < 0) || (cw != null && cw < 0)) {
+                throw new IllegalStateException(where + ": 'cache-read-cost-per-million' and 'cache-write-cost-per-million' must be >= 0");
+            }
+            cacheOnlyPrices.put(id, new double[] {cr == null ? Double.NaN : cr, cw == null ? Double.NaN : cw});
         }
         if (e.getInputCostPerMillion() != null || e.getOutputCostPerMillion() != null) {
             double in = e.getInputCostPerMillion() == null ? 0 : e.getInputCostPerMillion();
@@ -394,6 +479,15 @@ public class DeploymentRegistry {
         if (e.getDropParams() != null) {
             dropParams.put(id, e.getDropParams());
         }
+        if (e.getMaxBatchSize() != null) {
+            if (e.getMaxBatchSize() < 1) {
+                throw new IllegalStateException(where + ": 'max-batch-size' must be > 0");
+            }
+            maxBatchSize.put(id.toLowerCase(Locale.ROOT), e.getMaxBatchSize());
+        }
+        if (Boolean.FALSE.equals(e.getSupportsAssistantPrefill())) {
+            noAssistantPrefill.add(id.toLowerCase(Locale.ROOT));
+        }
         if (Boolean.FALSE.equals(e.getHealthCheck())) {
             noHealthCheck.add(id);
         }
@@ -425,6 +519,11 @@ public class DeploymentRegistry {
     /** The deployment's own {@code drop-params}, or null when unset (router default applies). */
     public Boolean dropParamsOf(String id) {
         return id == null ? null : dropParams.get(id.toLowerCase(Locale.ROOT));
+    }
+
+    /** False when the deployment is configured with {@code supports-assistant-prefill: false}; other targets (and unset) may take a prefix. */
+    public boolean canTakeAssistantPrefill(String deploymentId) {
+        return deploymentId == null || !noAssistantPrefill.contains(deploymentId.toLowerCase(Locale.ROOT));
     }
 
     /** True for a deployment configured with {@code health-check: false}. */
@@ -609,7 +708,8 @@ public class DeploymentRegistry {
      * empty the group is ignored (never fail on tags alone).
      */
     /** True when one of the deployment's tags equals a wanted tag, or starts with the part before a trailing {@code *}. */
-    private static boolean hasAny(Entry e, Set<String> wanted) {
+    private boolean hasAny(Entry e, Set<String> wanted) {
+        List<java.util.regex.Pattern> rx = tagPatterns.getOrDefault(e.deployment().id(), List.of());
         for (String w : wanted) {
             boolean prefix = w.length() > 1 && w.endsWith("*");
             String p = prefix ? w.substring(0, w.length() - 1) : w;
@@ -618,11 +718,14 @@ public class DeploymentRegistry {
                     return true;
                 }
             }
+            if (!prefix && rx.stream().anyMatch(r -> r.matcher(w).matches())) {
+                return true;
+            }
         }
         return false;
     }
 
-    static List<Entry> filterByTags(List<Entry> all, Set<String> requestTags) {
+    List<Entry> filterByTags(List<Entry> all, Set<String> requestTags) {
         Set<String> any = new java.util.HashSet<>(), must = new java.util.HashSet<>(), not = new java.util.HashSet<>();
         for (String t : requestTags) {
             if (t.startsWith("!") && t.length() > 1) not.add(t.substring(1));
@@ -662,6 +765,7 @@ public class DeploymentRegistry {
         List<Entry> free = pool.stream().filter(e -> !saturated(e)).toList();
         pool = free.isEmpty() ? pool : free;
         pool = customFilters(group, pool);
+        pool = fitBatch(group, pool);
         int tier = pool.stream().mapToInt(e -> e.deployment().order()).min().orElse(1);
         SelectionStrategy chosen = override != null ? override : strategyOf(group);
         pool = narrow(chosen, pool.stream().filter(e -> e.deployment().order() == tier).toList());
@@ -881,8 +985,48 @@ public class DeploymentRegistry {
         return affinityEnabled() || promptCacheAffinity();
     }
 
+    /** Affinity checks per group ({@code affinity-groups}), lower-case group names; a group absent here uses both switches. */
+    private final Map<String, Set<String>> affinityKinds = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static Set<String> parseAffinityKinds(String group, List<String> kinds) {
+        Set<String> out = new java.util.HashSet<>();
+        for (String k : kinds == null ? List.<String>of() : kinds) {
+            String n = k == null ? "" : k.trim().toLowerCase(Locale.ROOT);
+            if (!"session".equals(n) && !"prompt-caching".equals(n) && !"tenant".equals(n)) {
+                throw new IllegalStateException("llmate.routing.affinity-groups." + group + ": unknown check '" + k
+                        + "' (session, prompt-caching, tenant)");
+            }
+            out.add(n);
+        }
+        return out;
+    }
+
+    /**
+     * True when the session pin ({@code prompt=false}) or the prompt-prefix pin ({@code prompt=true}) applies to
+     * {@code group}: its global switch is on and, when the group is listed in {@code affinity-groups}, that list names it.
+     */
+    public boolean affinityKindEnabled(String group, boolean prompt) {
+        return affinityKindEnabled(group, prompt ? "prompt-caching" : "session");
+    }
+
+    /** As {@link #affinityKindEnabled(String, boolean)} for the check named {@code kind} (session, prompt-caching, tenant). */
+    public boolean affinityKindEnabled(String group, String kind) {
+        boolean global = switch (kind) {
+            case "prompt-caching" -> promptCacheAffinity();
+            case "tenant" -> tenantAffinity && affinityTtlMs > 0;
+            default -> affinityEnabled();
+        };
+        if (!global) {
+            return false;
+        }
+        Set<String> kinds = group == null ? null : affinityKinds.get(group.toLowerCase(Locale.ROOT));
+        return kinds == null || kinds.contains(kind);
+    }
+
     /** Prefix of the pin keys derived from a prompt prefix (never a client session id: those are trimmed, this is internal). */
     public static final String PROMPT_KEY = "~pc~";
+    /** Prefix of the pin keys derived from the tenant id of a request (LiteLLM API-key affinity, with tenant as the key). */
+    public static final String TENANT_KEY = "~tenant~";
 
     private static String pinKey(String group, String session) {
         return (group == null ? "" : group.toLowerCase(Locale.ROOT)) + "\u0000" + session;
@@ -915,12 +1059,13 @@ public class DeploymentRegistry {
 
     /** Pins {@code session} to {@code target} (a deployment of {@code group}) for the affinity TTL. */
     public void pin(String group, String session, ProviderResolution target) {
-        boolean prompt = session != null && session.startsWith(PROMPT_KEY);
-        if (!(prompt ? promptCacheAffinity() : affinityEnabled()) || target == null || target.group() == null
+        String kind = session == null ? "session" : session.startsWith(PROMPT_KEY) ? "prompt-caching"
+                : session.startsWith(TENANT_KEY) ? "tenant" : "session";
+        if (!affinityKindEnabled(group, kind) || target == null || target.group() == null
                 || !target.group().equalsIgnoreCase(group)) {
             return;
         }
-        long ttlMs = prompt ? promptCacheTtlMs : affinityTtlMs;
+        long ttlMs = kind.equals("prompt-caching") ? promptCacheTtlMs : affinityTtlMs;
         if (pins.size() > 10_000) {
             long now = clock.getAsLong();
             pins.values().removeIf(p -> (long) p[1] <= now);
@@ -1036,7 +1181,7 @@ public class DeploymentRegistry {
      */
     /** {@code "deployment"} when the price of the deployment is configured on it, {@code "catalogue"} when it comes from the catalogue, else null. */
     public String priceSource(Deployment d) {
-        if (prices.containsKey(d.id()) || costs.containsKey(d.id())) {
+        if (prices.containsKey(d.id()) || costs.containsKey(d.id()) || cacheOnlyPrices.containsKey(d.id())) {
             return "deployment";
         }
         return info(d).filter(i -> i.inCost() != null || i.outCost() != null).isPresent() ? "catalogue" : null;
@@ -1056,8 +1201,22 @@ public class DeploymentRegistry {
         }
         String provider = d.map(Deployment::providerType).orElse(r.resolvedProvider());
         String model = d.map(Deployment::model).orElse(r.resolvedModel());
-        return (d.isPresent() ? info(d.get()) : catalog.find(provider, model)).filter(i -> i.inCost() != null || i.outCost() != null)
-                .map(DeploymentRegistry::priceOf);
+        Optional<double[]> catalogue = (d.isPresent() ? info(d.get()) : catalog.find(provider, model))
+                .filter(i -> i.inCost() != null || i.outCost() != null).map(DeploymentRegistry::priceOf);
+        double[] cache = d.map(x -> cacheOnlyPrices.get(x.id())).orElse(null);
+        if (cache == null) {
+            return catalogue;
+        }
+        // cache prices set on the deployment win over the catalogue's cache prices; its base prices stay the catalogue's
+        return catalogue.map(c -> {
+            double[] out = c.clone();
+            for (int k = 0; k < 2; k++) {
+                if (!Double.isNaN(cache[k])) {
+                    out[2 + k] = cache[k];
+                }
+            }
+            return out;
+        });
     }
 
     /** {input, output, cacheRead, cacheWrite[, tierTokens, inAbove, outAbove, cacheReadAbove, cacheWriteAbove]}, NaN = unknown. */
