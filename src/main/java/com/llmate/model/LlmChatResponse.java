@@ -44,6 +44,16 @@ public class LlmChatResponse {
     private String strategy;
     /** Complexity router only: baseline cost (hardest tier's priciest model) minus {@code cost}; null otherwise. */
     private Double savings;
+    /** Semantic cache hit only: cosine similarity of the prompt to the cached one (LiteLLM {@code semantic-similarity}); null otherwise. */
+    private Double semanticSimilarity;
+
+    public LlmChatResponse(String id, String provider, String model, List<LlmChoice> choices, LlmUsage usage,
+            Instant createdAt, String servedBy, int fallbackDepth, int retries, List<String> attempted, Double cost,
+            String modelGroup, Long durationMs, boolean cacheHit, String cacheKey,
+            List<java.util.Map<String, String>> candidates, String strategy, Double savings) {
+        this(id, provider, model, choices, usage, createdAt, servedBy, fallbackDepth, retries, attempted, cost,
+                modelGroup, durationMs, cacheHit, cacheKey, candidates, strategy, savings, null);
+    }
 
     public LlmChatResponse(String id, String provider, String model, List<LlmChoice> choices,
             LlmUsage usage, Instant createdAt) {
@@ -61,7 +71,7 @@ public class LlmChatResponse {
     /** Shallow copy (choices / usage shared: treated as immutable once built). */
     public LlmChatResponse copy() {
         return new LlmChatResponse(id, provider, model, choices, usage, createdAt, servedBy, fallbackDepth, retries,
-                attempted, cost, modelGroup, durationMs, cacheHit, cacheKey, candidates, strategy, savings);
+                attempted, cost, modelGroup, durationMs, cacheHit, cacheKey, candidates, strategy, savings, semanticSimilarity);
     }
 
     public String firstContent() {

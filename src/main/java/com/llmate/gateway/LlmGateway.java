@@ -117,6 +117,8 @@ public class LlmGateway {
     private final StreamCallLoop streams;
     private final TargetPreparation targets;
     private volatile com.llmate.cache.ResponseCache<LlmChatResponse> responseCache;
+    /** Semantic cache behind the exact-match one ({@code llmate.cache.semantic.*}); null when off. */
+    private volatile com.llmate.cache.SemanticCache semanticCache;
     private volatile com.llmate.cache.ResponseCache<float[]> embeddingCache;
     private volatile com.llmate.cache.ResponseCache<LlmModerationResponse> moderationCache;
     private volatile com.llmate.cache.ResponseCache<LlmImageResponse> imageCache;
@@ -162,6 +164,36 @@ public class LlmGateway {
         this.moderationCache = new com.llmate.cache.StoreBackedResponseCache<>(store, mapper, LlmModerationResponse.class, "cache:mod:", max, System::currentTimeMillis);
         this.imageCache = new com.llmate.cache.StoreBackedResponseCache<>(store, mapper, LlmImageResponse.class, "cache:img:", max, System::currentTimeMillis);
         this.ttsCache = new com.llmate.cache.StoreBackedResponseCache<>(store, mapper, LlmTtsResponse.class, "cache:tts:", max, System::currentTimeMillis);
+    }
+
+    /** {@code llmate.cache.type=disk}: every response cache keeps one file per entry under {@code dir/<kind>/}. */
+    private void useDiskCaches(java.nio.file.Path dir) {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules()
+                .configure(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+        int max = props.getCache().getMaxEntryChars();
+        int n = props.getCache().getMaxEntries();
+        this.responseCache = new com.llmate.cache.DiskResponseCache<>(dir.resolve("chat"), mapper, LlmChatResponse.class, n, max, System::currentTimeMillis);
+        this.embeddingCache = new com.llmate.cache.DiskResponseCache<>(dir.resolve("emb"), mapper, float[].class, n * 10, max, System::currentTimeMillis);
+        this.moderationCache = new com.llmate.cache.DiskResponseCache<>(dir.resolve("mod"), mapper, LlmModerationResponse.class, n, max, System::currentTimeMillis);
+        this.imageCache = new com.llmate.cache.DiskResponseCache<>(dir.resolve("img"), mapper, LlmImageResponse.class, n, max, System::currentTimeMillis);
+        this.ttsCache = new com.llmate.cache.DiskResponseCache<>(dir.resolve("tts"), mapper, LlmTtsResponse.class, n, max, System::currentTimeMillis);
+    }
+
+    /** {@code llmate.cache.type=s3}: every response cache writes objects under {@code prefix + <kind>/}. */
+    private void useS3Caches() {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules()
+                .configure(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+        var s = props.getCache().getS3();
+        if (s.getBucket() == null || s.getBucket().isBlank()) {
+            throw new IllegalStateException("llmate.cache.s3.bucket is required when llmate.cache.type=s3");
+        }
+        int max = props.getCache().getMaxEntryChars();
+        java.util.function.Function<String, String> p = kind -> (s.getPrefix() == null ? "" : s.getPrefix()) + kind + "/";
+        this.responseCache = new com.llmate.cache.S3ResponseCache<>(s.getEndpoint(), s.getBucket(), p.apply("chat"), s.getRegion(), s.getAccessKey(), s.getSecretKey(), mapper, LlmChatResponse.class, max, System::currentTimeMillis);
+        this.embeddingCache = new com.llmate.cache.S3ResponseCache<>(s.getEndpoint(), s.getBucket(), p.apply("emb"), s.getRegion(), s.getAccessKey(), s.getSecretKey(), mapper, float[].class, max, System::currentTimeMillis);
+        this.moderationCache = new com.llmate.cache.S3ResponseCache<>(s.getEndpoint(), s.getBucket(), p.apply("mod"), s.getRegion(), s.getAccessKey(), s.getSecretKey(), mapper, LlmModerationResponse.class, max, System::currentTimeMillis);
+        this.imageCache = new com.llmate.cache.S3ResponseCache<>(s.getEndpoint(), s.getBucket(), p.apply("img"), s.getRegion(), s.getAccessKey(), s.getSecretKey(), mapper, LlmImageResponse.class, max, System::currentTimeMillis);
+        this.ttsCache = new com.llmate.cache.S3ResponseCache<>(s.getEndpoint(), s.getBucket(), p.apply("tts"), s.getRegion(), s.getAccessKey(), s.getSecretKey(), mapper, LlmTtsResponse.class, max, System::currentTimeMillis);
     }
 
     /** Blocking sleep, injectable so tests do not wait. */
@@ -237,6 +269,30 @@ public class LlmGateway {
                         System::currentTimeMillis, t -> new LlmTtsResponse(t.getProvider(), t.getModel(),
                                 t.getAudio() == null ? null : t.getAudio().clone(), t.getFormat()))
                 : null;
+        if (props.getCache().isEnabled() && "disk".equalsIgnoreCase(props.getCache().getType())) {
+            useDiskCaches(java.nio.file.Path.of(props.getCache().getDiskDirectory()));
+        }
+        if (props.getCache().isEnabled() && "s3".equalsIgnoreCase(props.getCache().getType())) {
+            useS3Caches();
+        }
+        var sem = props.getCache().getSemantic();
+        if (props.getCache().isEnabled() && sem.isEnabled()) {
+            if (sem.getEmbeddingModel() == null || sem.getEmbeddingModel().isBlank()) {
+                throw new IllegalStateException("llmate.cache.semantic.embedding-model is required when the semantic cache is enabled");
+            }
+            if ("pgvector".equalsIgnoreCase(sem.getType())) {
+                if (sem.getUrl() == null || sem.getUrl().isBlank()) {
+                    throw new IllegalStateException("llmate.cache.semantic.url is required when llmate.cache.semantic.type=pgvector");
+                }
+                var mapper = new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules()
+                        .configure(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+                this.semanticCache = new com.llmate.cache.PgVectorSemanticCache(
+                        com.llmate.store.SharedStoreConfiguration.dataSource(sem.getUrl(), sem.getUser(), sem.getPassword()),
+                        mapper, sem.getTable(), sem.getMaxEntries(), System::currentTimeMillis);
+            } else {
+                this.semanticCache = new com.llmate.cache.InMemorySemanticCache(sem.getMaxEntries(), System::currentTimeMillis);
+            }
+        }
         router.setCoolingDownCheck(cooldowns::isCoolingDown);
         router.deployments().groups().forEach(g -> router.deployments().deployments(g)
                 .forEach(d -> {
@@ -440,6 +496,28 @@ public class LlmGateway {
             }
         }
 
+        // 1c. Semantic cache (similar prompt, same model / parameters), after an exact miss
+        String semScope = null;
+        float[] semVector = null;
+        if (cacheKey != null && semanticCache != null) {
+            semScope = com.llmate.cache.CacheKeys.chatScope(processed,
+                    cc.namespace() != null ? cc.namespace() : props.getCache().getNamespace());
+            semVector = semanticVector(processed);
+            if (semVector != null && !cc.noCache()) {
+                var sh = semanticCache.lookup(semScope, semVector, props.getCache().getSemantic().getThreshold());
+                if (sh.isPresent()) {
+                    LlmChatResponse h = sh.get().response();
+                    h.setCacheHit(true);
+                    h.setCacheKey(cacheKey);
+                    h.setSemanticSimilarity(sh.get().similarity());
+                    h.setCost(0.0);
+                    h.setDurationMs(System.currentTimeMillis() - start);
+                    metrics.cache(true, processed.getModel());
+                    return h;
+                }
+            }
+        }
+
         // 2. Route to a concrete provider + model (waits in the group's queue first when it is enabled)
         checkRequestBudget(processed);
         router.admit(processed);
@@ -539,8 +617,29 @@ public class LlmGateway {
         result.setCacheKey(cacheKey);
         if (cacheKey != null && !cc.noStore()) {
             responseCache.put(cacheKey, result, cc.ttl() != null ? cc.ttl() : props.getCache().getTtl());
+            if (semVector != null) {
+                var st2 = props.getCache().getSemantic();
+                semanticCache.store(semScope, semVector, result, cc.ttl() != null ? cc.ttl()
+                        : st2.getTtl() != null ? st2.getTtl() : props.getCache().getTtl());
+            }
         }
         return result;
+    }
+
+    /** Embedding of the prompt for the semantic cache, through the router (its cost is counted); null when it cannot be had. */
+    private float[] semanticVector(LlmChatRequest processed) {
+        String text = com.llmate.cache.CacheKeys.promptText(processed);
+        if (text.isEmpty()) {
+            return null;
+        }
+        try {
+            var r = embedWithMeta(com.llmate.model.LlmEmbeddingRequest.of(null,
+                    props.getCache().getSemantic().getEmbeddingModel(), List.of(text))).value();
+            return r == null || r.getEmbeddings() == null || r.getEmbeddings().isEmpty() ? null : r.getEmbeddings().get(0);
+        } catch (RuntimeException e) {
+            log.debug("LLMate: semantic cache skipped, embedding failed: {}", e.toString());
+            return null;
+        }
     }
 
     /** {@code default-on}: cached unless the request says otherwise; {@code default-off}: only when {@code cache.use=true}. */

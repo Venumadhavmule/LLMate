@@ -41,6 +41,29 @@ public final class CacheKeys {
     }
 
     public static String chatKey(LlmChatRequest r, String namespace) {
+        return chatKey(r, namespace, true);
+    }
+
+    /**
+     * Scope of the semantic cache: the key of everything except the message texts (model, parameters, tools, options), so
+     * only requests that are equal but for the prompt can match each other.
+     */
+    public static String chatScope(LlmChatRequest r, String namespace) {
+        return chatKey(r, namespace, false);
+    }
+
+    /** The text that is embedded for the semantic cache: every message, {@code role: content}, in order. */
+    public static String promptText(LlmChatRequest r) {
+        StringBuilder sb = new StringBuilder();
+        for (LlmMessage m : r.getMessages()) {
+            if (m.getContent() != null && !m.getContent().isBlank()) {
+                sb.append(m.getRole()).append(": ").append(m.getContent()).append('\n');
+            }
+        }
+        return sb.toString().strip();
+    }
+
+    private static String chatKey(LlmChatRequest r, String namespace, boolean withMessages) {
         StringBuilder sb = new StringBuilder();
         sb.append("ns=").append(namespace == null ? "" : namespace).append('\n');
         sb.append("provider=").append(r.getProvider()).append('\n');
@@ -51,7 +74,7 @@ public final class CacheKeys {
                 .append("\nuser=").append(r.getUser()).append("\nrf=").append(r.getResponseFormat())
                 .append(r.getResponseSchema()).append("\nre=").append(r.getReasoningEffort())
                 .append("\ntools=").append(r.getTools()).append("\ntc=").append(r.getToolChoice()).append('\n');
-        for (LlmMessage m : r.getMessages()) {
+        for (LlmMessage m : withMessages ? r.getMessages() : java.util.List.<LlmMessage>of()) {
             sb.append("msg=").append(m.getRole()).append(':').append(m.getContent() == null ? "" : m.getContent().length())
                     .append(':').append(m.getContent()).append("|calls=").append(m.getToolCalls())
                     .append("|id=").append(m.getToolCallId()).append("|img=").append(m.getImages()).append("|aud=").append(m.getAudio()).append("|vid=").append(m.getVideo()).append('\n');

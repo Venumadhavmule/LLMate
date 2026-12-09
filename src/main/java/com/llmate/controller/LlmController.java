@@ -193,8 +193,12 @@ public class LlmController {
         if (response.getDurationMs() != null) {
             ok.header("x-llmate-duration-ms", String.valueOf(response.getDurationMs()));
         }
-        if (response.isCacheHit()) {
+        if (response.isCacheHit() && response.getSemanticSimilarity() == null) {
             ok.header("x-llmate-cache-hit", "true");
+        }
+        if (response.getSemanticSimilarity() != null) {
+            ok.header("x-llmate-cache-hit", "semantic");
+            ok.header("x-llmate-semantic-similarity", String.valueOf(response.getSemanticSimilarity()));
         }
         if (response.getCacheKey() != null) {
             ok.header("x-llmate-cache-key", response.getCacheKey());

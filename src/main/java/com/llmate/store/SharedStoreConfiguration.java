@@ -54,6 +54,11 @@ public class SharedStoreConfiguration {
         return ds;
     }
 
+    /** A pool-less DataSource on a JDBC URL (one connection per operation). */
+    public static javax.sql.DataSource dataSource(String url, String user, String password) {
+        return new DriverManagerDataSource(url, user, password);
+    }
+
     private record DriverManagerDataSource(String url, String user, String password) implements javax.sql.DataSource {
         @Override public java.sql.Connection getConnection() throws java.sql.SQLException {
             return user == null ? java.sql.DriverManager.getConnection(url) : java.sql.DriverManager.getConnection(url, user, password);

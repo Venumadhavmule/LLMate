@@ -178,6 +178,12 @@
         </dependency>
 
             <!-- JDBC store tests (llmate.store.type=jdbc runs on any JDBC driver the application adds) -->
+        <!-- JDBC driver for the pgvector semantic cache (llmate.cache.semantic.type=pgvector) -->
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
         <dependency>
             <groupId>com.h2database</groupId>
             <artifactId>h2</artifactId>

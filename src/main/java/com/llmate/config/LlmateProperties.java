@@ -396,11 +396,101 @@ public class LlmateProperties {
         public void setBreakerRecoveryTimeout(java.time.Duration v) { this.breakerRecoveryTimeout = v; }
     }
 
+    /**
+     * Semantic cache (LiteLLM {@code redis-semantic} / {@code qdrant-semantic} cache params): after an exact-match miss the prompt is
+     * embedded and a cached answer to a similar prompt (same model, parameters and tools) is served. Blocking chat only.
+     */
+    public static class SemanticCacheConfig {
+        private boolean enabled;
+        /** Model (group or provider/model) that embeds the prompts, called through the router (LiteLLM {@code embedding_model}). */
+        private String embeddingModel;
+        /** Minimum cosine similarity for a hit, 0..1 (LiteLLM {@code similarity_threshold}, required there). */
+        private double threshold = 0.9;
+        /** Time to live of an entry; null = the response cache's {@code ttl}. */
+        private java.time.Duration ttl;
+        /** Entries kept per scope (oldest evicted first). */
+        private int maxEntries = 1000;
+        /** {@code memory} (default, brute force in the process) or {@code pgvector} (PostgreSQL with the pgvector extension). */
+        private String type = "memory";
+        /** JDBC URL, user and password of the {@code pgvector} backend; the extension must exist ({@code CREATE EXTENSION vector}). */
+        private String url;
+        private String user;
+        private String password;
+        /** Table of the {@code pgvector} backend, created on the first store with the dimension of the first embedding. */
+        private String table = "llmate_semantic_cache";
+
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean v) { this.enabled = v; }
+        public String getEmbeddingModel() { return embeddingModel; }
+        public void setEmbeddingModel(String v) { this.embeddingModel = v; }
+        public double getThreshold() { return threshold; }
+        public void setThreshold(double v) { this.threshold = v; }
+        public java.time.Duration getTtl() { return ttl; }
+        public void setTtl(java.time.Duration v) { this.ttl = v; }
+        public int getMaxEntries() { return maxEntries; }
+        public void setMaxEntries(int v) { this.maxEntries = v; }
+        public String getType() { return type; }
+        public void setType(String v) { this.type = v; }
+        public String getUrl() { return url; }
+        public void setUrl(String v) { this.url = v; }
+        public String getUser() { return user; }
+        public void setUser(String v) { this.user = v; }
+        public String getPassword() { return password; }
+        public void setPassword(String v) { this.password = v; }
+        public String getTable() { return table; }
+        public void setTable(String v) { this.table = v; }
+    }
+
+    /** S3-compatible bucket of the {@code s3} cache type (AWS S3, MinIO). */
+    public static class S3Config {
+        /** Bucket name (LiteLLM {@code s3_bucket_name}). */
+        private String bucket;
+        /** Key prefix (LiteLLM {@code s3_path}); include a trailing slash. */
+        private String prefix = "";
+        private String region = "us-east-1";
+        /** Endpoint URL (LiteLLM {@code s3_endpoint_url}); blank = AWS. Path-style addressing is used. */
+        private String endpoint;
+        private String accessKey;
+        private String secretKey;
+
+        public String getBucket() { return bucket; }
+        public void setBucket(String v) { this.bucket = v; }
+        public String getPrefix() { return prefix; }
+        public void setPrefix(String v) { this.prefix = v; }
+        public String getRegion() { return region; }
+        public void setRegion(String v) { this.region = v; }
+        public String getEndpoint() { return endpoint; }
+        public void setEndpoint(String v) { this.endpoint = v; }
+        public String getAccessKey() { return accessKey; }
+        public void setAccessKey(String v) { this.accessKey = v; }
+        public String getSecretKey() { return secretKey; }
+        public void setSecretKey(String v) { this.secretKey = v; }
+    }
+
     /** Response cache (LiteLLM {@code cache_params}); off by default. */
     public static class CacheConfig {
+        /** Semantic cache on top of the exact-match cache; see {@link SemanticCacheConfig}. */
+        private SemanticCacheConfig semantic = new SemanticCacheConfig();
+
+        public SemanticCacheConfig getSemantic() { return semantic; }
+        public void setSemantic(SemanticCacheConfig v) { this.semantic = v; }
         private boolean enabled;
-        /** {@code memory} (default, per instance) or {@code store}: the shared store of {@code llmate.store.*}, common to all instances. */
+        /**
+         * {@code memory} (default, per instance), {@code store}: the shared store of {@code llmate.store.*}, common to all
+         * instances, {@code s3}: an S3-compatible bucket ({@link #s3}), or {@code disk}: one file per entry under {@link #diskDirectory} (LiteLLM {@code cache-disk}; local use).
+         */
         private String type = "memory";
+        /** Directory of the {@code disk} cache; {@code max-entries} caps the files per call type. */
+        private String diskDirectory = "llmate-cache";
+
+        /** Settings of the {@code s3} cache type (LiteLLM {@code s3_cache.py}: {@code s3_bucket_name}, {@code s3_path}, {@code s3_endpoint_url}). */
+        private S3Config s3 = new S3Config();
+
+        public S3Config getS3() { return s3; }
+        public void setS3(S3Config v) { this.s3 = v; }
+
+        public String getDiskDirectory() { return diskDirectory; }
+        public void setDiskDirectory(String v) { this.diskDirectory = v; }
         /** Entries whose JSON is longer than this are not written to the shared store. */
         private int maxEntryChars = 4_000_000;
 
