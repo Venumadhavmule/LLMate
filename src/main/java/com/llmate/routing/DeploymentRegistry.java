@@ -198,7 +198,8 @@ public class DeploymentRegistry {
     }
     /** group (lower case) to its own strategy; groups not listed use {@link #strategy}. */
     private final Map<String, SelectionStrategy> groupStrategies = new HashMap<>();
-    private final DeploymentStats stats = new DeploymentStats();
+    /** Per-deployment counters on the registry clock, so tests can run the windows on a fake time. */
+    private final DeploymentStats stats = new DeploymentStats(() -> this.clock.getAsLong());
     /** One wildcard deployment ({@code provider/*}) per provider enabled through {@code llmate.providers.*}. */
     private final List<Deployment> implicit = new ArrayList<>();
 
@@ -915,20 +916,8 @@ public class DeploymentRegistry {
         if (all == null) {
             return Optional.empty();
         }
-        if (requestTags != null && !requestTags.isEmpty()) {
-            all = filterByTags(all, requestTags);
-        }
-        all = fitRegion(group, all);
-        List<Entry> healthy = all.stream().filter(e -> !coolingDown.test(e.resolution().describe())).toList();
-        List<Entry> pool = healthy.isEmpty() ? all : healthy;
-        // soft parallel / rpm / tpm caps: skip saturated deployments while others are free (safety net: never empty the pool)
-        List<Entry> free = pool.stream().filter(e -> !saturated(e)).toList();
-        pool = free.isEmpty() ? pool : free;
-        pool = customFilters(pickContext(group, requestTags), pool);
-        pool = fitBatch(group, pool);
-        int tier = pool.stream().mapToInt(e -> e.deployment().order()).min().orElse(1);
         SelectionStrategy chosen = override != null ? override : strategyOf(group);
-        pool = narrow(chosen, pool.stream().filter(e -> e.deployment().order() == tier).toList());
+        List<Entry> pool = pickPipeline.run(new CandidatePipeline.PickRequest(group, requestTags, coolingDown, chosen), all);
         if (chosen == SelectionStrategy.CUSTOM) {
             DeploymentSelector sel = selectorOf(group);
             if (sel != null) {
@@ -952,6 +941,20 @@ public class DeploymentRegistry {
         }
         return Optional.of(pool.get(pool.size() - 1).resolution());
     }
+
+    /**
+     * The narrowing of a pick, in order: request tags, region, cooldown, soft caps, custom filters, batch size, lowest
+     * order tier, strategy. A new candidate rule is one more stage here.
+     */
+    private final CandidatePipeline pickPipeline = new CandidatePipeline(List.of(
+            CandidatePipeline.tags(this::filterByTags),
+            CandidatePipeline.region(this::fitRegion),
+            CandidatePipeline.healthy(),
+            CandidatePipeline.notSaturated(this::saturated),
+            CandidatePipeline.customFilters((r, pool) -> customFilters(pickContext(r.group(), r.tags()), pool)),
+            CandidatePipeline.batch(this::fitBatch),
+            CandidatePipeline.lowestTier(e -> e.deployment().order()),
+            CandidatePipeline.strategy(this::narrow)));
 
     private volatile List<CandidateFilter> candidateFilters = List.of();
 
@@ -998,11 +1001,9 @@ public class DeploymentRegistry {
         if (all == null || all.isEmpty()) {
             return false;
         }
-        if (requestTags != null && !requestTags.isEmpty()) {
-            all = filterByTags(all, requestTags);
-        }
-        List<Entry> healthy = all.stream().filter(e -> !coolingDown.test(e.resolution().describe())).toList();
-        List<Entry> pool = healthy.isEmpty() ? all : healthy;
+        var req = new CandidatePipeline.PickRequest(group, requestTags, coolingDown, null);
+        List<Entry> pool = CandidatePipeline.healthy().apply(req,
+                CandidatePipeline.tags(this::filterByTags).apply(req, all));
         return !pool.isEmpty() && pool.stream().allMatch(this::saturated);
     }
 
@@ -1024,17 +1025,15 @@ public class DeploymentRegistry {
         }
         Map<String, String> status = new java.util.LinkedHashMap<>();
         all.forEach(e -> status.put(e.resolution().describe(), "tag-filtered"));
-        List<Entry> cur = requestTags == null || requestTags.isEmpty() ? all : filterByTags(all, requestTags);
+        var req = new CandidatePipeline.PickRequest(group, requestTags, coolingDown, null);
+        List<Entry> cur = CandidatePipeline.tags(this::filterByTags).apply(req, all);
         cur.forEach(e -> status.put(e.resolution().describe(), "cooldown"));
-        List<Entry> healthy = cur.stream().filter(e -> !coolingDown.test(e.resolution().describe())).toList();
-        List<Entry> pool = healthy.isEmpty() ? cur : healthy;
+        List<Entry> pool = CandidatePipeline.healthy().apply(req, cur);
         pool.forEach(e -> status.put(e.resolution().describe(),
                 budgets.isOver(e.deployment().providerType(), e.deployment().id()) ? "budget" : "limit"));
-        List<Entry> free = pool.stream().filter(e -> !saturated(e)).toList();
-        pool = free.isEmpty() ? pool : free;
+        pool = CandidatePipeline.notSaturated(this::saturated).apply(req, pool);
         pool.forEach(e -> status.put(e.resolution().describe(), "lower-order"));
-        int tier = pool.stream().mapToInt(e -> e.deployment().order()).min().orElse(1);
-        pool = pool.stream().filter(e -> e.deployment().order() == tier).toList();
+        pool = CandidatePipeline.lowestTier((Entry e) -> e.deployment().order()).apply(req, pool);
         pool.forEach(e -> status.put(e.resolution().describe(), "not-preferred"));
         narrow(override != null ? override : strategyOf(group), pool)
                 .forEach(e -> status.put(e.resolution().describe(), "eligible"));
