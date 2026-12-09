@@ -146,7 +146,7 @@ public class LlmController {
     }
 
     private ResponseEntity.BodyBuilder routed(ResponseEntity.BodyBuilder b,
-            com.llmate.gateway.LlmGateway.OpResult<?> r) {
+            com.llmate.gateway.NonChatCallLoop.OpResult<?> r) {
         deploymentHeaders(b, r.servedBy());
         if ("cache".equals(r.servedBy())) {
             b.header("x-llmate-cache-hit", "true");
@@ -270,15 +270,16 @@ public class LlmController {
      * </pre>
      */
     @PostMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public ResponseEntity<Flux<String>> chatStream(@RequestBody ChatRequestDto body,
+    public reactor.core.publisher.Mono<ResponseEntity<Flux<String>>> chatStream(@RequestBody ChatRequestDto body,
             @org.springframework.web.bind.annotation.RequestHeader Map<String, String> headers) {
         applyClientHeaders(body, headers);
         log.debug("POST /api/v1/chat/stream  model={}", body.getModel());
-        var plan = gateway.chatStreamPlan(toRequest(body));
-        return ResponseEntity.ok().header("x-llmate-primary", plan.primary())
+        // a queued stream waits without holding the request thread; the header needs the primary, known after admission
+        return gateway.chatStreamPlanAsync(toRequest(body)).map(plan -> ResponseEntity.ok()
+                .header("x-llmate-primary", plan.primary())
                 .body(plan.flux()
                         .filter(chunk -> !chunk.isFinished() && !chunk.getDeltaContent().isEmpty())
-                        .map(LlmStreamChunk::getDeltaContent));
+                        .map(LlmStreamChunk::getDeltaContent)));
     }
 
     // ══════════════════════════════════════════════════════════
@@ -302,13 +303,12 @@ public class LlmController {
      * </pre>
      */
     @PostMapping(value = "/chat/stream/json", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public ResponseEntity<Flux<org.springframework.http.codec.ServerSentEvent<Map<String, Object>>>> chatStreamJson(
+    public reactor.core.publisher.Mono<ResponseEntity<Flux<org.springframework.http.codec.ServerSentEvent<Map<String, Object>>>>> chatStreamJson(
             @RequestBody ChatRequestDto body,
             @org.springframework.web.bind.annotation.RequestHeader Map<String, String> headers) {
         applyClientHeaders(body, headers);
         log.debug("POST /api/v1/chat/stream/json  model={}", body.getModel());
-        var plan = gateway.chatStreamPlan(toRequest(body));
-        return ResponseEntity.ok().header("x-llmate-primary", plan.primary()).body(plan.flux()
+        return gateway.chatStreamPlanAsync(toRequest(body)).map(plan -> ResponseEntity.ok().header("x-llmate-primary", plan.primary()).body(plan.flux()
                 .map(chunk -> {
                     Map<String, Object> event = new LinkedHashMap<>();
                     event.put("id", chunk.getId());
@@ -326,7 +326,7 @@ public class LlmController {
                             && chunk.getProviderOptions().containsKey("routing");
                     var sse = org.springframework.http.codec.ServerSentEvent.<Map<String, Object>>builder(event);
                     return (routing ? sse.event("llmate-routing") : sse).build();
-                }));
+                })));
     }
 
     // ══════════════════════════════════════════════════════════

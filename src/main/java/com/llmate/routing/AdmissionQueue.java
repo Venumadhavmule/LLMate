@@ -1,6 +1,7 @@
 package com.llmate.routing;
 
 import java.util.Map;
+import reactor.core.publisher.Mono;
 import java.util.PriorityQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -26,6 +27,8 @@ public final class AdmissionQueue {
     private static final class Waiter {
         final int priority;
         final long seq;
+        /** Set once the waiter left its line (served, timed out or cancelled); guarded by the line's lock. */
+        boolean gone;
 
         Waiter(int priority, long seq) {
             this.priority = priority;
@@ -187,6 +190,86 @@ public final class AdmissionQueue {
                 waitObserver.accept(group, waited);
                 line.changed.signalAll(); // the next in line re-checks
             }
+        } finally {
+            line.lock.unlock();
+        }
+    }
+
+    /** Poll period of an async wait; the blocking {@link #await} wakes on {@link #signal} instead. */
+    static final java.time.Duration ASYNC_POLL = java.time.Duration.ofMillis(25);
+
+    /**
+     * Non-blocking {@link #await}: the wait is a {@link Mono} that checks its place in the line every
+     * {@link #ASYNC_POLL} and completes when it may go, so no thread is held while queued. It fails with
+     * {@link TimedOut} after {@code maxWaitMs}. Cancelling the subscription leaves the line. The place in the line is
+     * taken when the Mono is subscribed, not when it is built.
+     */
+    public Mono<Void> awaitAsync(String group, int priority, long maxWaitMs, BooleanSupplier blocked) {
+        return Mono.defer(() -> {
+            Line line = lines.computeIfAbsent(group, g -> new Line());
+            Waiter me;
+            line.lock.lock();
+            try {
+                if (line.waiters.isEmpty() && !blocked.getAsBoolean()) {
+                    return Mono.empty();
+                }
+                me = new Waiter(priority, seq.incrementAndGet());
+                line.waiters.add(me);
+                queued.incrementAndGet();
+            } finally {
+                line.lock.unlock();
+            }
+            long start = System.nanoTime();
+            long budget = TimeUnit.MILLISECONDS.toNanos(maxWaitMs);
+            return poll(line, me, group, priority, start, budget, blocked)
+                    .doOnCancel(() -> leave(line, me, group, start));
+        });
+    }
+
+    private Mono<Void> poll(Line line, Waiter me, String group, int priority, long start, long budget,
+            BooleanSupplier blocked) {
+        return Mono.defer(() -> {
+            long left;
+            line.lock.lock();
+            try {
+                boolean head = line.waiters.peek() == me;
+                if (head) {
+                    publishHead(group, priority);
+                }
+                if (head && !blocked.getAsBoolean() && !outrankedByFleet(group, priority)) {
+                    leave(line, me, group, start);
+                    return Mono.empty();
+                }
+                left = budget - (System.nanoTime() - start);
+                if (left <= 0) {
+                    timedOut.incrementAndGet();
+                    leave(line, me, group, start);
+                    return Mono.error(new TimedOut(group, (System.nanoTime() - start) / 1_000_000));
+                }
+            } finally {
+                line.lock.unlock();
+            }
+            return Mono.delay(java.time.Duration.ofNanos(Math.min(left, ASYNC_POLL.toNanos())))
+                    .then(poll(line, me, group, priority, start, budget, blocked));
+        });
+    }
+
+    /** Takes {@code me} out of its line once (served, timed out or cancelled) and wakes the next in line. */
+    private void leave(Line line, Waiter me, String group, long start) {
+        line.lock.lock();
+        try {
+            if (me.gone) {
+                return;
+            }
+            me.gone = true;
+            line.waiters.remove(me);
+            if (line.waiters.isEmpty()) {
+                withdrawHead(group);
+            }
+            long waited = (System.nanoTime() - start) / 1_000_000;
+            waitedMs.addAndGet(waited);
+            waitObserver.accept(group, waited);
+            line.changed.signalAll();
         } finally {
             line.lock.unlock();
         }

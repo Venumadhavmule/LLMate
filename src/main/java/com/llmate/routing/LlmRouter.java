@@ -8,6 +8,7 @@ import com.llmate.provider.ProviderRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
+import reactor.core.publisher.Mono;
 
 import com.llmate.exception.LlmFailureKind;
 import java.util.ArrayList;
@@ -106,9 +107,40 @@ public class LlmRouter {
      * the wait runs out. Does nothing for a plain provider/model target.
      */
     public void admit(LlmChatRequest request) {
+        Admission a = admissionOf(request);
+        if (a == null) {
+            return;
+        }
+        try {
+            admission.await(a.line(), a.priority(), a.maxWaitMs(), a.blocked());
+        } catch (AdmissionQueue.TimedOut e) {
+            throw new com.llmate.exception.LlmRateLimitException(e.getMessage());
+        }
+    }
+
+    /**
+     * As {@link #admit}, without holding a thread while queued: the returned Mono completes when the request may go
+     * and fails with a 429 when the wait ran out. Used by the streaming endpoints.
+     */
+    public Mono<Void> admitAsync(LlmChatRequest request) {
+        return Mono.defer(() -> {
+            Admission a = admissionOf(request);
+            if (a == null) {
+                return Mono.empty();
+            }
+            return admission.awaitAsync(a.line(), a.priority(), a.maxWaitMs(), a.blocked())
+                    .onErrorMap(AdmissionQueue.TimedOut.class, e -> new com.llmate.exception.LlmRateLimitException(e.getMessage()));
+        });
+    }
+
+    /** One request's place in a model group's wait line; null when the request is not queued at all. */
+    private record Admission(String line, int priority, long maxWaitMs, java.util.function.BooleanSupplier blocked) {
+    }
+
+    private Admission admissionOf(LlmChatRequest request) {
         var q = props.getRouting().getQueue();
         if (!q.isEnabled() || request.getProvider() != null || !deployments.isGroup(request.getModel())) {
-            return;
+            return null;
         }
         int priority;
         try {
@@ -124,11 +156,8 @@ public class LlmRouter {
         }
         Set<String> tags = effectiveTags(request);
         String group = request.getModel();
-        try {
-            admission.await(group.toLowerCase(Locale.ROOT), priority, wait, () -> deployments.groupBlocked(group, coolingDown, tags));
-        } catch (AdmissionQueue.TimedOut e) {
-            throw new com.llmate.exception.LlmRateLimitException(e.getMessage());
-        }
+        return new Admission(group.toLowerCase(Locale.ROOT), priority, wait,
+                () -> deployments.groupBlocked(group, coolingDown, tags));
     }
 
     /**
