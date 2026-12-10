@@ -149,11 +149,14 @@ public final class OpenAiWireMapper {
             }
             default -> {
                 out.put("role", "user");
-                if (m.hasImages()) {
+                if (m.hasImages() || m.hasFiles()) {
                     List<Object> parts = new ArrayList<>();
                     parts.add(Map.of("type", "text", "text", text));
-                    for (String url : m.getImages()) {
+                    for (String url : m.hasImages() ? m.getImages() : List.<String>of()) {
                         parts.add(Map.of("type", "image_url", "image_url", Map.of("url", url)));
+                    }
+                    for (Map<String, Object> f : m.hasFiles() ? m.getFiles() : List.<Map<String, Object>>of()) {
+                        parts.add(Map.of("type", "file", "file", f));
                     }
                     out.put("content", parts);
                 } else {

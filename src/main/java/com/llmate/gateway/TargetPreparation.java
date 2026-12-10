@@ -179,7 +179,7 @@ final class TargetPreparation {
                 base.withProviderAndModel(target.resolvedProvider(), target.resolvedModel()));
         contextWindow.check(routed, target.resolvedProvider(), target.resolvedModel(),
                 router.deployments().maxInputTokensOf(target));
-        return affinityHeader(forwardClientHeaders(customTools(allowedToolsChoice(capabilityCheck(routed, target), target), target),
+        return affinityHeader(forwardClientHeaders(fileIds(customTools(allowedToolsChoice(capabilityCheck(routed, target), target), target), target),
                 target), target);
     }
 
@@ -212,6 +212,33 @@ final class TargetPreparation {
                 "HTTP 400: custom tools are only sent to " + String.join(", ", new java.util.TreeSet<>(CUSTOM_TOOL_PROVIDER_TYPES))
                         + " deployments, got " + (type == null ? target.resolvedProvider() : type)
                         + ". Use function tools, or set drop-params to drop the custom tools.",
+                400, com.llmate.exception.LlmFailureKind.UNSUPPORTED_PARAMS, null, null);
+    }
+
+    /**
+     * OpenAI {@code file} parts that only name an uploaded file ({@code file_id}) reach only wire deployments (the
+     * file lives at the upstream; the Spring AI adapters send inline data only); elsewhere they are dropped with
+     * drop-params, else 400.
+     */
+    LlmChatRequest fileIds(LlmChatRequest routed, ProviderResolution target) {
+        if (routed.getMessages() == null || routed.getMessages().stream().noneMatch(com.llmate.model.LlmMessage::hasFileIds)) {
+            return routed;
+        }
+        String type = router.deployments().deploymentOf(target).map(com.llmate.routing.Deployment::providerType).orElse(null);
+        if (type != null && CUSTOM_TOOL_PROVIDER_TYPES.contains(type.toLowerCase(java.util.Locale.ROOT))) {
+            return routed;
+        }
+        if (dropsParams(target)) {
+            log.debug("drop-params on {}: dropping file_id content parts", target.describe());
+            routed.setMessages(routed.getMessages().stream().map(m -> !m.hasFileIds() ? m : m.toBuilder()
+                    .files(m.getFiles().stream().filter(f -> f.get("file_data") != null).toList()).build()).toList());
+            return routed;
+        }
+        throw new com.llmate.exception.LlmProviderException(target.resolvedProvider(),
+                "HTTP 400: file content parts with a file_id are only sent to "
+                        + String.join(", ", new java.util.TreeSet<>(CUSTOM_TOOL_PROVIDER_TYPES)) + " deployments, got "
+                        + (type == null ? target.resolvedProvider() : type)
+                        + ". Send the file inline as file_data, or set drop-params to drop these parts.",
                 400, com.llmate.exception.LlmFailureKind.UNSUPPORTED_PARAMS, null, null);
     }
 

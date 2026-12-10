@@ -788,8 +788,45 @@ public class OpenAiResponsesController {
         }
     }
 
-    /** Responses content (string or {@code input_text|output_text|input_image} parts) as chat content. */
-    private static Object partsOf(Object content) {
+    /**
+     * A Responses {@code input_file} part as a chat {@code file} object (LiteLLM {@code _responses_file_part}):
+     * {@code file_data}, {@code filename}, {@code file_id} (else {@code file_url}) and {@code format}, read from the
+     * part or its nested {@code file} object.
+     */
+    static Map<String, Object> filePart(Map<?, ?> p) {
+        Map<String, Object> fields = new java.util.LinkedHashMap<>();
+        if (p.get("file") instanceof Map<?, ?> nested) {
+            nested.forEach((k, v) -> fields.put(String.valueOf(k), v));
+        }
+        p.forEach((k, v) -> {
+            if (!"file".equals(k) && v != null) {
+                fields.put(String.valueOf(k), v);
+            }
+        });
+        Map<String, Object> file = new java.util.LinkedHashMap<>();
+        for (String k : List.of("file_data", "filename")) {
+            if (fields.get(k) instanceof String v && !v.isEmpty()) {
+                file.put(k, v);
+            }
+        }
+        Object id = fields.get("file_id") instanceof String v && !v.isEmpty() ? v : fields.get("file_url");
+        if (id instanceof String v && !v.isEmpty()) {
+            file.put("file_id", v);
+        }
+        Object format = fields.get("format") != null ? fields.get("format")
+                : fields.get("mime_type") != null ? fields.get("mime_type") : fields.get("content_type");
+        if (format != null) {
+            file.put("format", format);
+        }
+        if (!file.containsKey("file_data") && !file.containsKey("file_id")) {
+            throw new OpenAiController.OpenAiBadRequest("input_file needs file_data, file_id or file_url", "input",
+                    "missing_required_parameter");
+        }
+        return file;
+    }
+
+    /** Responses content (string or {@code input_text|output_text|input_image|input_file|input_audio} parts) as chat content. */
+    static Object partsOf(Object content) {
         if (!(content instanceof List<?> parts)) {
             return content == null ? "" : content;
         }
@@ -803,8 +840,14 @@ public class OpenAiResponsesController {
                 out.add(Map.of("type", "text", "text", p.get("text")));
             } else if ("input_image".equals(t) && p.get("image_url") != null) {
                 out.add(Map.of("type", "image_url", "image_url", Map.of("url", p.get("image_url"))));
-            } else if ("input_file".equals(t) || "input_audio".equals(t)) {
-                throw new OpenAiController.OpenAiBadRequest("content part '" + t + "' is not supported", "input", "unsupported_parameter");
+            } else if ("input_file".equals(t)) {
+                out.add(Map.of("type", "file", "file", filePart(p)));
+            } else if ("input_audio".equals(t)) {
+                if (!(p.get("input_audio") instanceof Map<?, ?> a) || a.get("data") == null) {
+                    throw new OpenAiController.OpenAiBadRequest("input_audio needs input_audio.data", "input",
+                            "missing_required_parameter");
+                }
+                out.add(Map.of("type", "input_audio", "input_audio", a));
             }
         }
         return out;

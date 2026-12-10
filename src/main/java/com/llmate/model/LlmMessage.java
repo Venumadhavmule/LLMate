@@ -6,9 +6,10 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.util.List;
+import java.util.Map;
 
 @Data
-@Builder
+@Builder(toBuilder = true)
 @NoArgsConstructor
 @AllArgsConstructor
 public class LlmMessage {
@@ -26,6 +27,16 @@ public class LlmMessage {
     private List<String> video;
     /** Assistant message only: the model's refusal text (OpenAI {@code message.refusal}); null when none. */
     private String refusal;
+    /**
+     * OpenAI {@code file} content parts of a user message, each the part's {@code file} object as received
+     * ({@code file_data} as a data URL, {@code file_id}, {@code filename}, {@code format}); null when none.
+     */
+    private List<Map<String, Object>> files;
+
+    public LlmMessage(MessageRole role, String content, List<LlmToolCall> toolCalls, String toolCallId, List<String> images,
+                      List<String> audio, List<String> video, String refusal) {
+        this(role, content, toolCalls, toolCallId, images, audio, video, refusal, null);
+    }
 
     public LlmMessage(MessageRole role, String content, List<LlmToolCall> toolCalls, String toolCallId, List<String> images,
                       List<String> audio, List<String> video) {
@@ -55,6 +66,15 @@ public class LlmMessage {
 
     public boolean hasAudio() {
         return audio != null && !audio.isEmpty();
+    }
+
+    public boolean hasFiles() {
+        return files != null && !files.isEmpty();
+    }
+
+    /** True when a {@code file} part names an uploaded file ({@code file_id}) without carrying its data. */
+    public boolean hasFileIds() {
+        return hasFiles() && files.stream().anyMatch(f -> f.get("file_data") == null && f.get("file_id") != null);
     }
 
     public boolean hasVideo() {

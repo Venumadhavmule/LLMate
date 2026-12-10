@@ -51,15 +51,15 @@ public final class CapabilityCheck {
         LlmChatRequest c = r.withProviderAndModel(r.getProvider(), r.getModel());
         if (missing.contains("vision")) {
             c.setMessages(r.getMessages().stream().map(m -> !m.hasImages() ? m
-                    : new LlmMessage(m.getRole(), m.getContent(), m.getToolCalls(), m.getToolCallId(), null, m.getAudio(), m.getVideo())).toList());
+                    : m.toBuilder().images(null).build()).toList());
         }
         if (missing.contains("audio")) {
             c.setMessages(c.getMessages().stream().map(m -> !m.hasAudio() ? m
-                    : new LlmMessage(m.getRole(), m.getContent(), m.getToolCalls(), m.getToolCallId(), m.getImages(), null, m.getVideo())).toList());
+                    : m.toBuilder().audio(null).build()).toList());
         }
         if (missing.contains("video")) {
             c.setMessages(c.getMessages().stream().map(m -> !m.hasVideo() ? m
-                    : new LlmMessage(m.getRole(), m.getContent(), m.getToolCalls(), m.getToolCallId(), m.getImages(), m.getAudio(), null)).toList());
+                    : m.toBuilder().video(null).build()).toList());
         }
         if (missing.contains("tools")) {
             c.setTools(null);

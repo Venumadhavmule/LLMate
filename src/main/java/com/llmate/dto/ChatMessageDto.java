@@ -18,7 +18,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * A chat message in the OpenAI wire format: {@code content} is a string or an array of {@code {type:text|image_url}}
+ * A chat message in the OpenAI wire format: {@code content} is a string or an array of {@code {type:text|image_url|input_audio|video_url|file}}
  * parts, an assistant message may carry {@code tool_calls}, a {@code tool} message a {@code tool_call_id}.
  */
 @Data
@@ -44,6 +44,9 @@ public class ChatMessageDto {
     /** Video URLs ({@code video_url} parts) (not serialised). */
     @JsonIgnore
     private List<String> video;
+    /** {@code file} parts: each part's {@code file} object (not serialised). */
+    @JsonIgnore
+    private List<Map<String, Object>> files;
 
     public ChatMessageDto(String role, String content) {
         this.role = role;
@@ -56,6 +59,7 @@ public class ChatMessageDto {
         images = null;
         audio = null;
         video = null;
+        files = null;
         if (node == null) {
             content = null;
         } else if (node instanceof String str) {
@@ -65,6 +69,7 @@ public class ChatMessageDto {
             List<String> urls = new ArrayList<>();
             List<String> clips = new ArrayList<>();
             List<String> videos = new ArrayList<>();
+            List<Map<String, Object>> docs = new ArrayList<>();
             for (Object o : parts) {
                 if (!(o instanceof Map<?, ?> part)) {
                     continue;
@@ -85,6 +90,11 @@ public class ChatMessageDto {
                 } else if ("input_audio".equals(type) && part.get("input_audio") instanceof Map<?, ?> a && a.get("data") != null) {
                     String format = a.get("format") == null ? "wav" : a.get("format").toString().toLowerCase();
                     clips.add("data:audio/" + ("mp3".equals(format) ? "mpeg" : format) + ";base64," + a.get("data"));
+                } else if ("file".equals(type) && part.get("file") instanceof Map<?, ?> f
+                        && (f.get("file_data") != null || f.get("file_id") != null)) {
+                    Map<String, Object> file = new LinkedHashMap<>();
+                    f.forEach((k, v) -> file.put(String.valueOf(k), v));
+                    docs.add(file);
                 } else if (part.get("text") != null) {
                     text.append(part.get("text"));
                 }
@@ -93,6 +103,7 @@ public class ChatMessageDto {
             images = urls.isEmpty() ? null : urls;
             audio = clips.isEmpty() ? null : clips;
             video = videos.isEmpty() ? null : videos;
+            files = docs.isEmpty() ? null : docs;
         } else {
             content = node.toString();
         }
@@ -115,7 +126,7 @@ public class ChatMessageDto {
                 calls.add(new LlmToolCall(str(c.get("id")), str(fn.get("name")), args == null ? "{}" : args.toString()));
             }
         }
-        return new LlmMessage(r, content != null ? content : "", calls, toolCallId, images, audio, video);
+        return new LlmMessage(r, content != null ? content : "", calls, toolCallId, images, audio, video, null, files);
     }
 
     private static String str(Object o) {

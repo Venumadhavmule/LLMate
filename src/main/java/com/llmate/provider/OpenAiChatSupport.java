@@ -45,13 +45,21 @@ public final class OpenAiChatSupport {
                 case TOOL -> msgs.add(ToolResponseMessage.builder().responses(List.of(
                         new ToolResponseMessage.ToolResponse(m.getToolCallId(), "", text))).build());
                 default -> {
-                    if (m.hasImages() || m.hasAudio()) {
+                    if (m.hasImages() || m.hasAudio() || m.hasFiles()) {
                         List<Media> parts = new ArrayList<>();
                         if (m.hasImages()) {
                             m.getImages().forEach(u -> parts.add(media(u)));
                         }
                         if (m.hasAudio()) {
                             m.getAudio().forEach(u -> parts.add(media(u)));
+                        }
+                        if (m.hasFiles()) {
+                            m.getFiles().forEach(f -> {
+                                Media doc = fileMedia(f);
+                                if (doc != null) {
+                                    parts.add(doc);
+                                }
+                            });
                         }
                         msgs.add(UserMessage.builder().text(text).media(parts).build());
                     } else {
@@ -76,6 +84,28 @@ public final class OpenAiChatSupport {
                 : lower.contains(".gif") ? MimeTypeUtils.IMAGE_GIF
                 : lower.contains(".webp") ? MimeType.valueOf("image/webp") : MimeTypeUtils.IMAGE_PNG;
         return Media.builder().mimeType(type).data(URI.create(url)).build();
+    }
+
+    /**
+     * An OpenAI {@code file} part with inline data as media: {@code file_data} is a data URL (or bare base64, then
+     * {@code format}, else PDF), named after {@code filename}. Spring AI sends a PDF as an OpenAI {@code file} part and
+     * as an Anthropic {@code document} block (LiteLLM {@code anthropic_process_openai_file_message}). Null for a
+     * part that only names an uploaded file ({@code file_id}): only wire deployments can send those.
+     */
+    public static Media fileMedia(Map<String, Object> file) {
+        if (!(file.get("file_data") instanceof String data) || data.isEmpty()) {
+            return null;
+        }
+        String url = data.startsWith("data:") ? data
+                : "data:" + (file.get("format") instanceof String f && !f.isBlank() ? f : "application/pdf") + ";base64," + data;
+        int comma = url.indexOf(',');
+        String mime = url.substring(5, comma < 0 ? url.length() : comma).split(";")[0];
+        Media.Builder b = Media.builder().mimeType(MimeType.valueOf(mime.isEmpty() ? "application/pdf" : mime))
+                .data(Base64.getDecoder().decode(url.substring(comma + 1)));
+        if (file.get("filename") instanceof String n && !n.isBlank()) {
+            b.name(n);
+        }
+        return b.build();
     }
 
     /** Adds the headers of {@code providerOptions.http_headers} (e.g. the session affinity header) to the upstream call. */
