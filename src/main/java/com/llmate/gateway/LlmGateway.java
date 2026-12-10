@@ -1283,7 +1283,7 @@ public class LlmGateway {
     private OpResult<LlmModerationResponse> moderateUncached(LlmModerationRequest request, Integer numRetries, Double timeout, Set<String> tags) {
         return nonChat.callOpMeta(LlmCapability.MODERATION, request.getProvider(), request.getModel(), numRetries, timeout, tags, r -> {
             LlmModerationRequest routed = new LlmModerationRequest(r.resolvedProvider(),
-                    modelOr(r, request.getModel()), request.getInput());
+                    modelOr(r, request.getModel()), request.getInput(), request.getInputParts());
             return r.adapter().moderate(routed);
         });
     }

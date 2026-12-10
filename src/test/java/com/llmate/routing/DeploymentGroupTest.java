@@ -333,7 +333,9 @@ class DeploymentGroupTest {
         LlmProviderAdapter a = new com.llmate.provider.openai.OpenAiProviderAdapter.Factory().create(d);
         assertThat(a.providerId()).isEqualTo("oa-eu");
         assertThat(a.capabilities()).contains(com.llmate.model.LlmCapability.CHAT,
-                com.llmate.model.LlmCapability.EMBEDDINGS).doesNotContain(com.llmate.model.LlmCapability.MODERATION);
+                com.llmate.model.LlmCapability.EMBEDDINGS, com.llmate.model.LlmCapability.MODERATION,
+                com.llmate.model.LlmCapability.AUDIO_TRANSCRIPTION)
+                .doesNotContain(com.llmate.model.LlmCapability.IMAGE_GENERATION, com.llmate.model.LlmCapability.AUDIO_TTS);
     }
 
     @Test

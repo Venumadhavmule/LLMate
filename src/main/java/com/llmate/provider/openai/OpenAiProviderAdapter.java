@@ -63,16 +63,19 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
     private final OpenAiEmbeddingModel embeddingModel;
     private final java.util.Optional<org.springframework.ai.openai.OpenAiImageModel> imageModel;
     private final java.util.Optional<org.springframework.ai.openai.OpenAiAudioTranscriptionModel> transcriptionModel;
-    /** Audio translation (not in Spring AI): set with the transcription model on the global adapter, else null. */
+    /** Multipart audio client: translation on the global adapter (with its transcription model); transcription and translation on deployments. */
     private final OpenAiAudioTranslator translator;
     private final java.util.Optional<org.springframework.ai.openai.OpenAiAudioSpeechModel> speechModel;
     private final java.util.Optional<org.springframework.ai.openai.OpenAiModerationModel> moderationModel;
 
     private final String id;
     private String probeBaseUrl;
+    /** Global adapter only: Spring AI's base URL (without {@code /v1}) and key, used for image moderation. */
+    private String globalBaseUrl;
+    private String globalKey;
     private String probeKey;
 
-    /** One deployment of a model group: own key / base URL, chat + embeddings (no image / audio / moderation). */
+    /** One deployment of a model group: own key / base URL, chat, embeddings, transcription / translation, moderation (no image / speech). */
     public OpenAiProviderAdapter(com.llmate.routing.Deployment d) {
         this(d, null);
     }
@@ -93,7 +96,9 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
         this.embeddingModel = OpenAiEmbeddingModel.builder().options(embOpts.build()).build();
         this.imageModel = java.util.Optional.empty();
         this.transcriptionModel = java.util.Optional.empty();
-        this.translator = null;
+        // audio over the deployment's own base URL / key (LiteLLM sends model-list audio calls to the entry's api_base)
+        this.translator = new OpenAiAudioTranslator(d.baseUrl() == null || d.baseUrl().isBlank()
+                ? "https://api.openai.com/v1" : d.baseUrl(), d.apiKey(), httpTimeout, d.id());
         this.speechModel = java.util.Optional.empty();
         this.moderationModel = java.util.Optional.empty();
         log.info("LLMate >> OpenAI deployment {} ready -> {}", id, d.baseUrl());
@@ -154,6 +159,8 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
                 ? new OpenAiAudioTranslator(baseUrl, apiKey, null) : null;
         this.speechModel = speechModel;
         this.moderationModel = moderationModel;
+        this.globalBaseUrl = baseUrl;
+        this.globalKey = apiKey;
         log.info("LLMate >> OpenAI provider ready");
     }
 
@@ -181,14 +188,14 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
         if (imageModel.isPresent()) {
             caps.add(LlmCapability.IMAGE_GENERATION);
         }
-        if (transcriptionModel.isPresent()) {
+        if (transcriptionModel.isPresent() || translator != null) {
             caps.add(LlmCapability.AUDIO_TRANSCRIPTION);
         }
         if (speechModel.isPresent()) {
             caps.add(LlmCapability.AUDIO_TTS);
         }
-        if (moderationModel.isPresent()) {
-            caps.add(LlmCapability.MODERATION);
+        if (moderationModel.isPresent() || probeBaseUrl != null) {
+            caps.add(LlmCapability.MODERATION); // deployments moderate over their base URL (moderateWire)
         }
         return caps;
     }
@@ -331,6 +338,16 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
 
     @Override
     public LlmTranscriptionResponse transcribe(LlmTranscriptionRequest request) {
+        if (transcriptionModel.isEmpty() && translator != null) {
+            log.debug("OpenAI > transcribe (multipart) model={}", request.getModel());
+            try {
+                return translator.transcribe(request);
+            } catch (LlmException ex) {
+                throw ex;
+            } catch (Exception ex) {
+                throw mapException(providerId(), ex);
+            }
+        }
         if (transcriptionModel.isEmpty()) {
             throw new UnsupportedOperationException("OpenAI audio transcription is not configured");
         }
@@ -422,8 +439,61 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
         }
     }
 
+    /** Deployment moderation (text or multimodal parts): {@code POST {base-url}/moderations}, categories kept as the upstream names them. */
+    private LlmModerationResponse moderateWire(LlmModerationRequest request) {
+        if (probeBaseUrl == null && (globalBaseUrl == null || globalBaseUrl.isBlank())) {
+            throw new UnsupportedOperationException("image moderation needs a base URL");
+        }
+        try {
+            var json = new com.fasterxml.jackson.databind.ObjectMapper();
+            java.util.Map<String, Object> body = new java.util.LinkedHashMap<>();
+            body.put("model", request.getModel());
+            body.put("input", request.getInputParts() != null ? request.getInputParts() : request.getInput());
+            String raw = probeBaseUrl != null ? probeBaseUrl : globalBaseUrl;
+            String base = raw.endsWith("/") ? raw.substring(0, raw.length() - 1) : raw;
+            if (probeBaseUrl == null && !base.endsWith("/v1")) {
+                base += "/v1"; // Spring AI's base URL carries no version segment
+            }
+            var http = java.net.http.HttpRequest.newBuilder(java.net.URI.create(base + "/moderations"))
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", "Bearer " + (probeBaseUrl != null ? probeKey : globalKey))
+                    .POST(java.net.http.HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).build();
+            var resp = java.net.http.HttpClient.newHttpClient().send(http, java.net.http.HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() >= 400) {
+                throw new org.springframework.web.client.HttpClientErrorException(
+                        org.springframework.http.HttpStatusCode.valueOf(resp.statusCode()), resp.body());
+            }
+            var root = json.readTree(resp.body());
+            var first = root.path("results").path(0);
+            java.util.Map<String, Boolean> categories = new java.util.LinkedHashMap<>();
+            java.util.Map<String, Double> scores = new java.util.LinkedHashMap<>();
+            for (var e : first.path("categories").properties()) {
+                categories.put(e.getKey(), e.getValue().asBoolean());
+            }
+            for (var e : first.path("category_scores").properties()) {
+                scores.put(e.getKey(), e.getValue().asDouble());
+            }
+            java.util.Map<String, java.util.List<String>> applied = null;
+            if (first.path("category_applied_input_types").isObject()) {
+                applied = new java.util.LinkedHashMap<>();
+                for (var e : first.path("category_applied_input_types").properties()) {
+                    java.util.List<String> types = new java.util.ArrayList<>();
+                    e.getValue().forEach(t -> types.add(t.asText()));
+                    applied.put(e.getKey(), types);
+                }
+            }
+            return new LlmModerationResponse(providerId(), root.path("model").asText(request.getModel()),
+                    first.path("flagged").asBoolean(), categories, scores, applied);
+        } catch (Exception ex) {
+            throw mapException(providerId(), ex);
+        }
+    }
+
     @Override
     public LlmModerationResponse moderate(LlmModerationRequest request) {
+        if (request.getInputParts() != null || (moderationModel.isEmpty() && probeBaseUrl != null)) {
+            return moderateWire(request);
+        }
         if (moderationModel.isEmpty()) {
             throw new UnsupportedOperationException("OpenAI content moderation is not configured");
         }

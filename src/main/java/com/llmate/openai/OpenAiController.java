@@ -482,6 +482,7 @@ public class OpenAiController {
     @PostMapping("/moderations")
     public ResponseEntity<Map<String, Object>> moderations(@RequestBody Map<String, Object> body) {
         List<String> texts = new ArrayList<>();
+        boolean hasImage = false;
         Object in = body.get("input");
         if (in instanceof String s) {
             texts.add(s);
@@ -492,7 +493,7 @@ public class OpenAiController {
                 } else if (o instanceof Map<?, ?> part && "text".equals(part.get("type")) && part.get("text") != null) {
                     texts.add(part.get("text").toString());
                 } else if (o instanceof Map<?, ?> part && "image_url".equals(part.get("type"))) {
-                    throw new OpenAiBadRequest("image input is not supported", "input", null);
+                    hasImage = true;
                 } else {
                     throw new OpenAiBadRequest("'input' must be a string, an array of strings or of content parts", "input", null);
                 }
@@ -501,6 +502,30 @@ public class OpenAiController {
             throw new OpenAiBadRequest("'input' is a required property", "input", "missing_required_parameter");
         }
         String model = body.get("model") instanceof String m && !m.isBlank() ? m : "omni-moderation-latest";
+        if (hasImage) {
+            // OpenAI: an array of parts is one multimodal input and gets one result; mixed strings are not allowed there
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> parts = (List<Map<String, Object>>) in;
+            for (Object o : parts) {
+                if (!(o instanceof Map)) {
+                    throw new OpenAiBadRequest("'input' cannot mix strings and image parts", "input", null);
+                }
+            }
+            var meta = gateway.moderateWithMeta(new LlmModerationRequest(null, model, null, parts));
+            LlmModerationResponse r = meta.value();
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("flagged", r.isFlagged());
+            m.put("categories", r.getCategories() == null ? Map.of() : r.getCategories());
+            m.put("category_scores", r.getScores() == null ? Map.of() : r.getScores());
+            if (r.getAppliedInputTypes() != null) {
+                m.put("category_applied_input_types", r.getAppliedInputTypes());
+            }
+            Map<String, Object> o = new LinkedHashMap<>();
+            o.put("id", "modr-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24));
+            o.put("model", r.getModel() != null ? r.getModel() : model);
+            o.put("results", List.of(m));
+            return withRateLimit(ResponseEntity.ok(), gateway, meta.servedBy()).contentType(MediaType.APPLICATION_JSON).body(o);
+        }
         List<Map<String, Object>> results = new ArrayList<>();
         String servedModel = model;
         String servedBy = null;
@@ -515,7 +540,9 @@ public class OpenAiController {
             m.put("flagged", r.isFlagged());
             m.put("categories", r.getCategories() == null ? Map.of() : r.getCategories());
             m.put("category_scores", r.getScores() == null ? Map.of() : r.getScores());
-            if (r.getCategories() != null && !r.getCategories().isEmpty() && String.valueOf(r.getModel()).contains("omni")) {
+            if (r.getAppliedInputTypes() != null) {
+                m.put("category_applied_input_types", r.getAppliedInputTypes());
+            } else if (r.getCategories() != null && !r.getCategories().isEmpty() && String.valueOf(r.getModel()).contains("omni")) {
                 // omni models report which input types each category looked at; text-only input here
                 Map<String, Object> applied = new LinkedHashMap<>();
                 r.getCategories().keySet().forEach(k -> applied.put(k, List.of("text")));
@@ -793,7 +820,7 @@ public class OpenAiController {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("text", r.getText());
         if (fmt.equals("verbose_json")) {
-            out.put("task", "transcribe");
+            out.put("task", translate ? "translate" : "transcribe");
             if (r.getLanguage() != null) {
                 out.put("language", r.getLanguage());
             }

@@ -62,6 +62,10 @@ class OpenAiTranslationEndpointTest {
         assertThat(a.translated.get(0).getAudioResource().getFilename()).isEqualTo("talk.wav");
         assertThat(a.translated.get(0).getLanguage()).isNull();
         assertThat(a.translated.get(0).getPrompt()).isEqualTo("names");
+        mvc(a).perform(multipart("/v1/audio/translations").file(file)
+                        .param("model", "a/whisper-1").param("response_format", "verbose_json"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.task").value("translate"));
     }
 
     @Test

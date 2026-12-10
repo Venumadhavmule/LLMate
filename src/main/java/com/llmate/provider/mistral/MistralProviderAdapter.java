@@ -56,6 +56,9 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
 
   private final String probeKey;
 
+  /** Model of the deployment, used by moderation when the request carries none. */
+  private String deploymentModel;
+
   /** One deployment of a model group: own key / base URL (chat and streaming only). */
   public MistralProviderAdapter(com.llmate.routing.Deployment d) {
     this(d, null);
@@ -66,6 +69,7 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
     this.id = d.id();
     this.probeBaseUrl = d.baseUrl();
     this.probeKey = d.apiKey();
+    this.deploymentModel = d.model();
     var ab = org.springframework.ai.mistralai.api.MistralAiApi.builder().baseUrl(d.baseUrl()).apiKey(d.apiKey());
     if (httpTimeout != null) {
       ab.restClientBuilder(com.llmate.provider.HttpTimeouts.restClient(httpTimeout))
@@ -232,10 +236,44 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
         usage, Instant.now());
   }
 
+  /** Mistral moderation: {@code POST {base-url}/v1/moderations} ({@code {model, input}} -> {@code results[].categories/category_scores}). Deployments only. */
   @Override
   public LlmModerationResponse moderate(LlmModerationRequest request) {
-    throw new UnsupportedOperationException(
-        "Mistral content moderation is not configured or available in this Spring AI version");
+    if (probeBaseUrl == null) {
+      throw new UnsupportedOperationException("Mistral content moderation needs a model-list deployment");
+    }
+    if (request.getInputParts() != null) {
+      throw new UnsupportedOperationException("Mistral moderation does not take image input");
+    }
+    try {
+      var json = new com.fasterxml.jackson.databind.ObjectMapper();
+      String model = request.getModel() != null ? request.getModel() : deploymentModel;
+      String base = probeBaseUrl.endsWith("/") ? probeBaseUrl.substring(0, probeBaseUrl.length() - 1) : probeBaseUrl;
+      var http = java.net.http.HttpRequest.newBuilder(java.net.URI.create(base + "/v1/moderations"))
+          .header("Content-Type", "application/json").header("Authorization", "Bearer " + probeKey)
+          .POST(java.net.http.HttpRequest.BodyPublishers.ofString(
+              json.writeValueAsString(java.util.Map.of("model", model, "input", java.util.List.of(request.getInput())))))
+          .build();
+      var resp = java.net.http.HttpClient.newHttpClient().send(http, java.net.http.HttpResponse.BodyHandlers.ofString());
+      if (resp.statusCode() >= 400) {
+        throw new org.springframework.web.client.HttpClientErrorException(
+            org.springframework.http.HttpStatusCode.valueOf(resp.statusCode()), resp.body());
+      }
+      var first = json.readTree(resp.body()).path("results").path(0);
+      java.util.Map<String, Boolean> categories = new java.util.LinkedHashMap<>();
+      java.util.Map<String, Double> scores = new java.util.LinkedHashMap<>();
+      boolean flagged = false;
+      for (var e : first.path("categories").properties()) {
+        categories.put(e.getKey(), e.getValue().asBoolean());
+        flagged |= e.getValue().asBoolean();
+      }
+      for (var e : first.path("category_scores").properties()) {
+        scores.put(e.getKey(), e.getValue().asDouble());
+      }
+      return new LlmModerationResponse(providerId(), model, flagged, categories, scores);
+    } catch (Exception ex) {
+      throw mapException(ex);
+    }
   }
 
   private LlmException mapException(Throwable ex) {
