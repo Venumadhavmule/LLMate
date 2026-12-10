@@ -61,6 +61,16 @@ public final class RouterTestSupportAccess {
         return new Fixture(gateway, providers, props, router, a);
     }
 
+    /** First answer is a tool call {@code name(arguments)}, the second one is {@code text}. */
+    public static Fixture scriptedToolThenText(String id, String name, String arguments, String text) {
+        var call = new com.llmate.model.LlmToolCall("call_1", name, arguments);
+        var a = new RouterTestSupport.FakeAdapter(id).then(() -> new com.llmate.model.LlmChatResponse("id", id, "m",
+                List.of(new com.llmate.model.LlmChoice(0, new com.llmate.model.LlmMessage(com.llmate.model.MessageRole.ASSISTANT,
+                        "", List.of(call), null, null), "tool_calls")), com.llmate.model.LlmUsage.of(1, 1), java.time.Instant.now()))
+                .thenOk(text);
+        return of(a);
+    }
+
     public static Fixture streaming(String id, String... deltas) {
         return of(new RouterTestSupport.FakeAdapter(id).thenStream(() -> RouterTestSupport.tokens(id, deltas)));
     }

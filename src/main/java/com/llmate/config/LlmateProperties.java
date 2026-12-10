@@ -47,6 +47,7 @@ public class LlmateProperties {
     private final CacheConfig cache = new CacheConfig();
     private final StoreConfig store = new StoreConfig();
     private final OpenAiPassthroughConfig openaiPassthrough = new OpenAiPassthroughConfig();
+    private final McpConfig mcp = new McpConfig();
     private List<ModelEntry> modelList = new ArrayList<>();
     /** Shared credential blocks ({@code llmate.credentials.<name>.api-key / base-url}) a model-list entry names with {@code credential-name}. */
     private Map<String, Credential> credentials = new HashMap<>();
@@ -318,6 +319,42 @@ public class LlmateProperties {
 
     public CacheConfig getCache() {
         return cache;
+    }
+
+    public McpConfig getMcp() {
+        return mcp;
+    }
+
+    /** MCP servers the gateway can run tools of, for {@code mcp} tools of {@code /v1/responses} ({@code llmate.mcp.*}). LiteLLM: {@code mcp_servers}. */
+    public static class McpConfig {
+        /** Servers by name; an {@code mcp} tool selects them with {@code server_url: "llmate_mcp[/name]"}. */
+        private java.util.List<McpServer> servers = new java.util.ArrayList<>();
+        /** Cap on model/tool rounds of one request (LiteLLM runs one follow-up; default 5). */
+        private int maxRounds = 5;
+        /** Timeout of each call to a server, in seconds. */
+        private int timeoutSeconds = 30;
+        public java.util.List<McpServer> getServers() { return servers; }
+        public void setServers(java.util.List<McpServer> v) { this.servers = v; }
+        public int getMaxRounds() { return maxRounds; }
+        public void setMaxRounds(int v) { this.maxRounds = v; }
+        public int getTimeoutSeconds() { return timeoutSeconds; }
+        public void setTimeoutSeconds(int v) { this.timeoutSeconds = v; }
+    }
+
+    /** One MCP server (streamable HTTP transport). */
+    public static class McpServer {
+        /** Name used in {@code llmate_mcp/<name>} and as the tool-name prefix. */
+        private String name;
+        /** Endpoint of the server (streamable HTTP, JSON-RPC by POST). */
+        private String url;
+        /** Extra HTTP headers (e.g. {@code Authorization}). */
+        private java.util.Map<String, String> headers = new java.util.LinkedHashMap<>();
+        public String getName() { return name; }
+        public void setName(String v) { this.name = v; }
+        public String getUrl() { return url; }
+        public void setUrl(String v) { this.url = v; }
+        public java.util.Map<String, String> getHeaders() { return headers; }
+        public void setHeaders(java.util.Map<String, String> v) { this.headers = v; }
     }
 
     public OpenAiPassthroughConfig getOpenaiPassthrough() {

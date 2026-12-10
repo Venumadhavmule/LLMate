@@ -104,4 +104,19 @@ class OpenAiPassthroughEndpointTest {
                 .andExpect(jsonPath("$.error.type").value("invalid_request_error"));
         assertThat(a.calls).isEmpty();
     }
+
+    /** LiteLLM forwards /v1/responses/compact to the provider's native endpoint and refuses other providers. */
+    @Test
+    void responsesCompactIsForwardedToAWireDeploymentAndRefusedOtherwise() throws Exception {
+        Wire a = new Wire(Set.of(LlmCapability.PASSTHROUGH));
+        mvc(a, null).perform(post("/v1/responses/compact").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"model\":\"a/gpt-4o\",\"input\":\"hi\"}"))
+                .andExpect(status().isOk());
+        assertThat(a.calls.get(0).path()).isEqualTo("/responses/compact");
+        assertThat(new String(a.calls.get(0).body(), StandardCharsets.UTF_8)).contains("\"model\":\"gpt-4o\"");
+        Wire b = new Wire(Set.of(LlmCapability.CHAT));
+        mvc(b, null).perform(post("/v1/responses/compact").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"model\":\"a/gpt-4o\",\"input\":\"hi\"}"))
+                .andExpect(status().isBadRequest());
+    }
 }

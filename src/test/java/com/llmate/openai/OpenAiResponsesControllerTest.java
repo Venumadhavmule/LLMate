@@ -80,9 +80,66 @@ class OpenAiResponsesControllerTest {
                 .andExpect(jsonPath("$.error.param").value("previous_response_id"))
                 .andExpect(jsonPath("$.error.code").value("not_found"));
         mvc(f).perform(post("/v1/responses").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"model\":\"a/m\",\"input\":\"hi\",\"tools\":[{\"type\":\"web_search\"}]}"))
+                .content("{\"model\":\"a/m\",\"input\":\"hi\",\"tools\":[{\"type\":\"computer_use\"}]}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error.param").value("tools"));
+    }
+
+    @Test
+    void chatEquivalentFieldsAreForwardedAndTheOthersRefused() {
+        var body = new java.util.LinkedHashMap<String, Object>();
+        body.put("model", "a/m");
+        body.put("input", "hi");
+        body.put("parallel_tool_calls", false);
+        body.put("service_tier", "flex");
+        var chat = OpenAiResponsesController.toChatBody(body, List.of());
+        org.assertj.core.api.Assertions.assertThat(chat).containsEntry("parallel_tool_calls", false)
+                .containsEntry("service_tier", "flex");
+        for (var bad : List.of(Map.<String, Object>of("include", List.of("file_search_call.results")),
+                Map.<String, Object>of("prompt", Map.of("id", "p")), Map.<String, Object>of("truncation", "auto"))) {
+            var b = new java.util.LinkedHashMap<String, Object>(body);
+            b.putAll(bad);
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> OpenAiResponsesController.toChatBody(b, List.of()))
+                    .isInstanceOf(OpenAiController.OpenAiBadRequest.class);
+        }
+    }
+
+    @Test
+    void webSearchToolBecomesWebSearchOptionsAndOtherBuiltInsStayRefused() {
+        var body = new java.util.LinkedHashMap<String, Object>();
+        body.put("model", "a/m");
+        body.put("input", "news?");
+        body.put("tools", List.of(Map.of("type", "web_search_preview", "search_context_size", "low",
+                "user_location", Map.of("type", "approximate", "country", "FR"))));
+        var chat = OpenAiResponsesController.toChatBody(body, List.of());
+        org.assertj.core.api.Assertions.assertThat(chat).doesNotContainKey("tools")
+                .containsEntry("web_search_options", Map.of("search_context_size", "low",
+                        "user_location", Map.of("type", "approximate", "country", "FR")));
+        body.put("tools", List.of(Map.of("type", "computer_use")));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> OpenAiResponsesController.toChatBody(body, List.of()))
+                .isInstanceOf(OpenAiController.OpenAiBadRequest.class);
+    }
+
+    @Test
+    void fileSearchIsEmulatedWithTheRagStore() throws Exception {
+        var f = RouterTestSupportAccess.scriptedToolThenText("a", OpenAiResponsesController.FILE_SEARCH_FN,
+                "{\"queries\":[\"capital france\"]}", "Paris");
+        var rag = new com.llmate.rag.LlmRagService(f.registry());
+        rag.ingest("doc1", "Geo", "The capital of France is Paris.");
+        var c = new OpenAiResponsesController(f.gateway());
+        c.setRag(rag);
+        MockMvc m = MockMvcBuilders.standaloneSetup(c).setControllerAdvice(new OpenAiExceptionHandler()).build();
+        String out = call(m, "{\"model\":\"a/m\",\"input\":\"capital?\",\"include\":[\"file_search_call.results\"],"
+                + "\"tools\":[{\"type\":\"file_search\",\"vector_store_ids\":[\"vs_1\"]}]}");
+        assertThat((String) com.jayway.jsonpath.JsonPath.read(out, "$.output[0].type")).isEqualTo("file_search_call");
+        assertThat(com.jayway.jsonpath.JsonPath.read(out, "$.output[0].queries[0]").toString()).isEqualTo("capital france");
+        assertThat((String) com.jayway.jsonpath.JsonPath.read(out, "$.output[0].results[0].file_id")).isEqualTo("doc1");
+        assertThat((String) com.jayway.jsonpath.JsonPath.read(out, "$.output[1].content[0].text")).isEqualTo("Paris");
+        assertThat((String) com.jayway.jsonpath.JsonPath.read(out, "$.output[1].content[0].annotations[0].type")).isEqualTo("file_citation");
+        assertThat(f.lastRequest().getMessages()).extracting(x -> x.getContent()).anyMatch(t -> t != null && t.contains("Paris."));
+        m.perform(post("/v1/responses").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"model\":\"a/m\",\"input\":\"x\",\"background\":true,\"tools\":[{\"type\":\"file_search\"}]}"))
+                .andExpect(status().isBadRequest());
     }
 
     @Test
@@ -150,5 +207,36 @@ class OpenAiResponsesControllerTest {
                 .content("{\"model\":\"a/m\",\"input\":\"hello there\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.object").value("response.input_tokens"))
                 .andExpect(jsonPath("$.input_tokens").isNumber());
+    }
+
+    @Test
+    void backgroundResponseIsQueuedThenPolledAndCancelRefusedOnForeground() throws Exception {
+        var f = RouterTestSupportAccess.scripted("a", "bg answer");
+        MockMvc m = mvc(f);
+        var started = m.perform(post("/v1/responses").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"model\":\"a/m\",\"input\":\"hi\",\"background\":true}"))
+                .andExpect(request().asyncStarted()).andReturn();
+        String first = m.perform(asyncDispatch(started)).andReturn().getResponse().getContentAsString();
+        assertThat((String) com.jayway.jsonpath.JsonPath.read(first, "$.status")).isIn("queued", "completed");
+        String id = com.jayway.jsonpath.JsonPath.read(first, "$.id");
+        String last = "";
+        for (int i = 0; i < 100; i++) {
+            last = m.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/v1/responses/" + id))
+                    .andReturn().getResponse().getContentAsString();
+            if ("completed".equals(com.jayway.jsonpath.JsonPath.read(last, "$.status"))) {
+                break;
+            }
+            Thread.sleep(50);
+        }
+        assertThat((String) com.jayway.jsonpath.JsonPath.read(last, "$.status")).isEqualTo("completed");
+        assertThat((String) com.jayway.jsonpath.JsonPath.read(last, "$.output[0].content[0].text")).isEqualTo("bg answer");
+        assertThat((Boolean) com.jayway.jsonpath.JsonPath.read(last, "$.background")).isTrue();
+        // cancel on a finished background response returns it unchanged
+        m.perform(post("/v1/responses/" + id + "/cancel")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("completed"));
+        // background + store=false and background + stream are refused
+        m.perform(post("/v1/responses").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"model\":\"a/m\",\"input\":\"hi\",\"background\":true,\"store\":false}"))
+                .andExpect(status().isBadRequest());
     }
 }
