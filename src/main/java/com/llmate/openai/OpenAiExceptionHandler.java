@@ -12,7 +12,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import java.util.Map;
 
 /** OpenAI-shaped errors, scoped to {@link OpenAiController} (the native API keeps {@code ErrorDto}). */
-@RestControllerAdvice(assignableTypes = {OpenAiController.class, OpenAiResponsesController.class, OpenAiConversationsController.class})
+@RestControllerAdvice(assignableTypes = {OpenAiController.class, OpenAiResponsesController.class, OpenAiConversationsController.class, OpenAiCompletionsController.class})
 public class OpenAiExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(OpenAiExceptionHandler.class);
