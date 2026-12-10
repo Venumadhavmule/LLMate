@@ -482,8 +482,10 @@ public class OpenAiController {
         String model = body.get("model") instanceof String m && !m.isBlank() ? m : "omni-moderation-latest";
         List<Map<String, Object>> results = new ArrayList<>();
         String servedModel = model;
+        String servedBy = null;
         for (String t : texts) {
             var meta = gateway.moderateWithMeta(new LlmModerationRequest(null, model, t));
+            servedBy = meta.servedBy();
             LlmModerationResponse r = meta.value();
             if (r.getModel() != null) {
                 servedModel = r.getModel();
@@ -504,7 +506,7 @@ public class OpenAiController {
         out.put("id", "modr-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24));
         out.put("model", servedModel);
         out.put("results", results);
-        return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(out);
+        return withRateLimit(ResponseEntity.ok(), gateway, servedBy).contentType(MediaType.APPLICATION_JSON).body(out);
     }
 
     // ── audio speech ─────────────────────────────────────────────────
@@ -540,7 +542,7 @@ public class OpenAiController {
             case "pcm" -> "audio/pcm";
             default -> "audio/mpeg";
         };
-        return ResponseEntity.ok().contentType(MediaType.parseMediaType(mt)).body(r.getAudio());
+        return withRateLimit(ResponseEntity.ok(), gateway, meta.servedBy()).contentType(MediaType.parseMediaType(mt)).body(r.getAudio());
     }
 
     // ── images ───────────────────────────────────────────────────────
@@ -587,7 +589,7 @@ public class OpenAiController {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("created", r.getCreatedAt() != null ? r.getCreatedAt().getEpochSecond() : System.currentTimeMillis() / 1000);
         out.put("data", data);
-        return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(out);
+        return withRateLimit(ResponseEntity.ok(), gateway, meta.servedBy()).contentType(MediaType.APPLICATION_JSON).body(out);
     }
 
     // ── models ───────────────────────────────────────────────────────
