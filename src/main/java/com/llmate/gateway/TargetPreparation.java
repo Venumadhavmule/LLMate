@@ -179,6 +179,65 @@ final class TargetPreparation {
                 base.withProviderAndModel(target.resolvedProvider(), target.resolvedModel()));
         contextWindow.check(routed, target.resolvedProvider(), target.resolvedModel(),
                 router.deployments().maxInputTokensOf(target));
-        return affinityHeader(forwardClientHeaders(capabilityCheck(routed, target), target), target);
+        return affinityHeader(forwardClientHeaders(customTools(allowedToolsChoice(capabilityCheck(routed, target), target), target),
+                target), target);
+    }
+
+    /** Provider types that send OpenAI {@code custom} (freeform) tools as received: the wire adapters. */
+    static final Set<String> CUSTOM_TOOL_PROVIDER_TYPES = Set.of("openai-passthrough", "azure-openai-passthrough");
+
+    /**
+     * OpenAI {@code custom} tools reach only wire deployments (the Spring AI adapters build function tools only);
+     * elsewhere they are dropped with drop-params (with a tool_choice naming one), else 400.
+     */
+    LlmChatRequest customTools(LlmChatRequest routed, ProviderResolution target) {
+        var tools = routed.getTools();
+        if (tools == null || tools.stream().noneMatch(t -> "custom".equals(t.get("type")))) {
+            return routed;
+        }
+        String type = router.deployments().deploymentOf(target).map(com.llmate.routing.Deployment::providerType).orElse(null);
+        if (type != null && CUSTOM_TOOL_PROVIDER_TYPES.contains(type.toLowerCase(java.util.Locale.ROOT))) {
+            return routed;
+        }
+        if (dropsParams(target)) {
+            log.debug("drop-params on {}: dropping custom tools", target.describe());
+            var kept = tools.stream().filter(t -> !"custom".equals(t.get("type"))).toList();
+            routed.setTools(kept.isEmpty() ? null : kept);
+            if (kept.isEmpty() || routed.getToolChoice() instanceof Map<?, ?> m && "custom".equals(m.get("type"))) {
+                routed.setToolChoice(null);
+            }
+            return routed;
+        }
+        throw new com.llmate.exception.LlmProviderException(target.resolvedProvider(),
+                "HTTP 400: custom tools are only sent to " + String.join(", ", new java.util.TreeSet<>(CUSTOM_TOOL_PROVIDER_TYPES))
+                        + " deployments, got " + (type == null ? target.resolvedProvider() : type)
+                        + ". Use function tools, or set drop-params to drop the custom tools.",
+                400, com.llmate.exception.LlmFailureKind.UNSUPPORTED_PARAMS, null, null);
+    }
+
+    /**
+     * LiteLLM {@code drops_unsupported_allowed_tools_tool_choice}: an {@code allowed_tools} tool_choice goes only to
+     * OpenAI-speaking targets; elsewhere it is dropped with drop-params (the model may then call any tool), else 400.
+     */
+    LlmChatRequest allowedToolsChoice(LlmChatRequest routed, ProviderResolution target) {
+        if (!com.llmate.routing.ToolChoices.isAllowedTools(routed.getToolChoice())) {
+            return routed;
+        }
+        String type = router.deployments().deploymentOf(target).map(com.llmate.routing.Deployment::providerType)
+                .orElse(target.resolvedProvider());
+        if (type != null && com.llmate.routing.ToolChoices.ALLOWED_TOOLS_PROVIDER_TYPES.contains(type.toLowerCase(java.util.Locale.ROOT))) {
+            return routed;
+        }
+        if (dropsParams(target)) {
+            log.debug("drop-params on {}: dropping the allowed_tools tool_choice", target.describe());
+            routed.setToolChoice(null);
+            return routed;
+        }
+        throw new com.llmate.exception.LlmProviderException(target.resolvedProvider(),
+                "HTTP 400: tool_choice type 'allowed_tools' is only supported for "
+                        + String.join(", ", new java.util.TreeSet<>(com.llmate.routing.ToolChoices.ALLOWED_TOOLS_PROVIDER_TYPES))
+                        + ", got " + type + ". Send only the allowed tools in `tools` with tool_choice='auto' or 'required', "
+                        + "or set drop-params to drop the tool_choice, which lets the model call any tool in `tools`.",
+                400, com.llmate.exception.LlmFailureKind.UNSUPPORTED_PARAMS, null, null);
     }
 }

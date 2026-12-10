@@ -385,7 +385,11 @@ public class OpenAiController {
             rb.tools(MAPPER.convertValue(l, new com.fasterxml.jackson.core.type.TypeReference<List<Map<String, Object>>>() {}));
         }
         if (b.get("tool_choice") != null) {
-            rb.toolChoice(b.get("tool_choice"));
+            try {
+                rb.toolChoice(com.llmate.routing.ToolChoices.normalize(b.get("tool_choice")));
+            } catch (com.llmate.routing.ToolChoices.InvalidToolChoice e) {
+                throw new OpenAiBadRequest(e.getMessage(), "tool_choice", "invalid_value");
+            }
         }
         if (b.get("response_format") instanceof Map<?, ?> rf && rf.get("type") instanceof String type && !"text".equals(type)) {
             rb.responseFormat(type);

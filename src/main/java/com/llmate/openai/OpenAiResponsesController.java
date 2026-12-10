@@ -109,7 +109,7 @@ public class OpenAiResponsesController {
                 LlmChatResponse r = gateway.chat(req);
                 boolean cut = r.getChoices() != null && !r.getChoices().isEmpty() && r.getChoices().get(0).getFinishReason() != null
                         && Set.of("length", "max_tokens").contains(r.getChoices().get(0).getFinishReason().toLowerCase(Locale.ROOT));
-                List<Map<String, Object>> output = outputOf(r);
+                List<Map<String, Object>> output = outputOf(r, customToolNames(body));
                 Map<String, Object> resp = response(body, respId, r.getModel(), seconds(r),
                         cut ? "incomplete" : "completed", cut ? "max_output_tokens" : null, output, r.getUsage());
                 saver.save(resp, answerOf(output));
@@ -309,7 +309,7 @@ public class OpenAiResponsesController {
             List<LlmToolCall> calls = m == null || !m.hasToolCalls() ? List.of() : m.getToolCalls();
             if (calls.isEmpty() || calls.stream().anyMatch(c -> !bindings.containsKey(c.name()))) {
                 List<LlmToolCall> own = calls.stream().filter(c -> !bindings.containsKey(c.name())).toList();
-                output.addAll(items(m == null || m.getContent() == null ? "" : m.getContent(), own));
+                output.addAll(items(m == null || m.getContent() == null ? "" : m.getContent(), own, customToolNames(body)));
                 break;
             }
             for (LlmToolCall c : calls) {
@@ -383,7 +383,7 @@ public class OpenAiResponsesController {
         }
         boolean cut = r.getChoices() != null && !r.getChoices().isEmpty() && r.getChoices().get(0).getFinishReason() != null
                 && Set.of("length", "max_tokens").contains(r.getChoices().get(0).getFinishReason().toLowerCase(Locale.ROOT));
-        List<Map<String, Object>> output = outputOf(r);
+        List<Map<String, Object>> output = outputOf(r, customToolNames(body));
         Map<String, Object> resp = response(body, respId, r.getModel(), created,
                 cut ? "incomplete" : "completed", cut ? "max_output_tokens" : null, output, r.getUsage());
         resp.put("background", true);
@@ -526,6 +526,8 @@ public class OpenAiResponsesController {
                 }
             } else if ("function_call".equals(it.get("type"))) {
                 calls.add(new LlmToolCall((String) it.get("call_id"), (String) it.get("name"), (String) it.get("arguments")));
+            } else if ("custom_tool_call".equals(it.get("type"))) {
+                calls.add(new LlmToolCall((String) it.get("call_id"), (String) it.get("name"), wrapCustomInput(it.get("input"))));
             }
         }
         return assistantMessage(text.toString(), calls);
@@ -557,7 +559,13 @@ public class OpenAiResponsesController {
                 String type = m.get("type") instanceof String t ? t : "message";
                 m.putIfAbsent("type", type);
                 if (!(m.get("id") instanceof String)) {
-                    m.put("id", newId("message".equals(type) ? "msg_" : "function_call".equals(type) ? "fc_" : "fco_"));
+                    m.put("id", newId(switch (type) {
+                        case "message" -> "msg_";
+                        case "function_call" -> "fc_";
+                        case "custom_tool_call" -> "ctc_";
+                        case "custom_tool_call_output" -> "ctco_";
+                        default -> "fco_";
+                    }));
                 }
                 if ("message".equals(type) && m.get("content") instanceof String text) {
                     m.put("content", List.of(Map.of("type", "input_text", "text", text)));
@@ -692,6 +700,10 @@ public class OpenAiResponsesController {
                     c.put("web_search_options", wso);
                     continue;
                 }
+                if ("custom".equals(tm.get("type"))) {
+                    out.add(customAsFunction(tm));
+                    continue;
+                }
                 if (!"function".equals(tm.get("type"))) {
                     throw new OpenAiController.OpenAiBadRequest("tool type '" + tm.get("type") + "' is not supported (function tools only)",
                             "tools", "unsupported_parameter");
@@ -709,7 +721,7 @@ public class OpenAiResponsesController {
             }
         }
         Object tc = b.get("tool_choice");
-        if (tc instanceof Map<?, ?> m && "function".equals(m.get("type")) && m.get("name") != null) {
+        if (tc instanceof Map<?, ?> m && ("function".equals(m.get("type")) || "custom".equals(m.get("type"))) && m.get("name") != null) {
             c.put("tool_choice", Map.of("type", "function", "function", Map.of("name", m.get("name"))));
         } else if (tc != null) {
             c.put("tool_choice", tc);
@@ -745,10 +757,11 @@ public class OpenAiResponsesController {
                 String role = String.valueOf(item.getOrDefault("role", "user"));
                 messages.add(msg(role, partsOf(item.get("content"))));
             }
-            case "function_call" -> {
+            case "function_call", "custom_tool_call" -> {
                 Map<String, Object> fn = new LinkedHashMap<>();
                 fn.put("name", item.get("name"));
-                fn.put("arguments", item.get("arguments") == null ? "{}" : item.get("arguments"));
+                fn.put("arguments", "custom_tool_call".equals(type) ? wrapCustomInput(item.get("input"))
+                        : item.get("arguments") == null ? "{}" : item.get("arguments"));
                 Map<String, Object> call = new LinkedHashMap<>();
                 call.put("id", item.get("call_id"));
                 call.put("type", "function");
@@ -762,7 +775,7 @@ public class OpenAiResponsesController {
                     messages.add(m);
                 }
             }
-            case "function_call_output" -> {
+            case "function_call_output", "custom_tool_call_output" -> {
                 Map<String, Object> m = msg("tool", item.get("output") == null ? "" : item.get("output").toString());
                 m.put("tool_call_id", item.get("call_id"));
                 messages.add(m);
@@ -808,7 +821,7 @@ public class OpenAiResponsesController {
     }
 
     /** Output items of a blocking answer, plus the {@code incomplete} marker when the answer was cut by length. */
-    private static List<Map<String, Object>> outputOf(LlmChatResponse r) {
+    private static List<Map<String, Object>> outputOf(LlmChatResponse r, Set<String> custom) {
         String text = "";
         List<LlmToolCall> calls = List.of();
         if (r.getChoices() != null && !r.getChoices().isEmpty() && r.getChoices().get(0).getMessage() != null) {
@@ -816,18 +829,95 @@ public class OpenAiResponsesController {
             text = m.getContent() == null ? "" : m.getContent();
             calls = m.hasToolCalls() ? m.getToolCalls() : List.of();
         }
-        return items(text, calls);
+        return items(text, calls, custom);
     }
 
-    private static List<Map<String, Object>> items(String text, List<LlmToolCall> calls) {
+    private static List<Map<String, Object>> items(String text, List<LlmToolCall> calls, Set<String> custom) {
         List<Map<String, Object>> out = new ArrayList<>();
         if (!text.isEmpty() || calls.isEmpty()) {
             out.add(messageItem(newId("msg_"), text, "completed"));
         }
         for (LlmToolCall t : calls) {
-            out.add(functionCallItem(newId("fc_"), t, "completed"));
+            out.add(toolCallItem(t, "completed", custom));
         }
         return out;
+    }
+
+    // ── custom (freeform) tools, LiteLLM responses/litellm_completion_transformation/custom_tools.py ──
+
+    /** Names of the request's {@code custom} tools: their calls come back as {@code custom_tool_call} items. */
+    static Set<String> customToolNames(Map<String, Object> body) {
+        Set<String> out = new java.util.HashSet<>();
+        if (body.get("tools") instanceof List<?> l) {
+            for (Object o : l) {
+                if (o instanceof Map<?, ?> t && "custom".equals(t.get("type")) && t.get("name") instanceof String n && !n.isEmpty()) {
+                    out.add(n);
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * LiteLLM {@code convert_custom_tool_to_function_tool}: a function tool with one string parameter {@code content};
+     * the grammar of {@code format} is appended to the description.
+     */
+    static Map<String, Object> customAsFunction(Map<String, Object> tool) {
+        String name = tool.get("name") instanceof String s ? s : "";
+        String description = tool.get("description") instanceof String s ? s : "";
+        if (tool.get("format") instanceof Map<?, ?> f && f.get("definition") instanceof String def && !def.isEmpty()) {
+            description += "\n\nFormat:\n```" + (f.get("syntax") instanceof String syn ? syn : "") + "\n" + def + "\n```";
+        }
+        Map<String, Object> fn = new LinkedHashMap<>();
+        fn.put("name", name);
+        fn.put("description", description);
+        fn.put("parameters", Map.of("type", "object",
+                "properties", Map.of("content", Map.of("type", "string", "description", "The " + name + " content following the specified format")),
+                "required", List.of("content")));
+        return Map.of("type", "function", "function", fn);
+    }
+
+    /** LiteLLM: a {@code custom_tool_call} input replayed as function arguments {@code {"content": input}}. */
+    private static String wrapCustomInput(Object input) {
+        String s = input == null ? "" : input.toString();
+        if (s.isEmpty()) {
+            return "";
+        }
+        try {
+            return MAPPER.writeValueAsString(Map.of("content", s));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** LiteLLM {@code unwrap_custom_tool_arguments}: the {@code content} string, else the arguments unchanged. */
+    static String unwrapCustomArguments(String arguments) {
+        if (arguments == null || arguments.isEmpty()) {
+            return "";
+        }
+        try {
+            if (MAPPER.readValue(arguments, Object.class) instanceof Map<?, ?> m && m.containsKey("content")) {
+                return String.valueOf(m.get("content"));
+            }
+        } catch (Exception e) {
+            // not JSON: returned as is
+        }
+        return arguments;
+    }
+
+    /** LiteLLM {@code build_tool_call_item_kwargs}: a {@code custom_tool_call} for a custom tool, else a {@code function_call}. */
+    private static Map<String, Object> toolCallItem(LlmToolCall t, String status, Set<String> custom) {
+        if (!custom.contains(t.name())) {
+            return functionCallItem(newId("fc_"), t, status);
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", newId("ctc_"));
+        m.put("type", "custom_tool_call");
+        m.put("status", status);
+        m.put("call_id", t.id());
+        m.put("name", t.name());
+        m.put("input", "completed".equals(status) ? unwrapCustomArguments(t.arguments()) : "");
+        return m;
     }
 
     private static Map<String, Object> messageItem(String id, String text, String status) {
@@ -996,6 +1086,7 @@ public class OpenAiResponsesController {
         StringBuilder text = new StringBuilder();
         List<LlmToolCall> calls = new ArrayList<>();
         boolean[] started = {false};
+        Set<String> custom = customToolNames(req);
 
         Flux<ServerSentEvent<String>> head = Flux.defer(() -> Flux.just(
                 ev(seq, "response.created", Map.of("response", response(req, respId, model[0], created, "in_progress", null, List.of(), null))),
@@ -1033,6 +1124,20 @@ public class OpenAiResponsesController {
                     idx = 1;
                 }
                 for (LlmToolCall t : calls) {
+                    if (custom.contains(t.name())) {
+                        Map<String, Object> item = toolCallItem(t, "completed", custom);
+                        Map<String, Object> pending = new LinkedHashMap<>(item);
+                        pending.put("status", "in_progress");
+                        pending.put("input", "");
+                        Object id = item.get("id");
+                        out.add(ev(seq, "response.output_item.added", Map.of("output_index", idx, "item", pending)));
+                        out.add(ev(seq, "response.custom_tool_call_input.delta", fields("item_id", id, "output_index", idx, "delta", item.get("input"))));
+                        out.add(ev(seq, "response.custom_tool_call_input.done", fields("item_id", id, "output_index", idx, "input", item.get("input"))));
+                        out.add(ev(seq, "response.output_item.done", Map.of("output_index", idx, "item", item)));
+                        output.add(item);
+                        idx++;
+                        continue;
+                    }
                     String fcId = newId("fc_");
                     Map<String, Object> pending = functionCallItem(fcId, new LlmToolCall(t.id(), t.name(), ""), "in_progress");
                     out.add(ev(seq, "response.output_item.added", Map.of("output_index", idx, "item", pending)));

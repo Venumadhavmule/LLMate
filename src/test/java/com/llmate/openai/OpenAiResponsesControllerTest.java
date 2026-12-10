@@ -162,6 +162,44 @@ class OpenAiResponsesControllerTest {
                 .contains("\"text\":\"hello\"").contains("\"call_id\":\"c1\"");
     }
 
+    @Test
+    void customToolsAreBridgedAsContentFunctionsAndAnsweredAsCustomToolCalls() throws Exception {
+        // request: LiteLLM convert_custom_tool_to_function_tool, history items replayed as tool calls
+        Map<String, Object> body = Map.of("model", "m", "input", List.of(
+                Map.of("role", "user", "content", "patch it"),
+                Map.of("type", "custom_tool_call", "call_id", "c0", "name", "apply_patch", "input", "*** Begin"),
+                Map.of("type", "custom_tool_call_output", "call_id", "c0", "output", "done")),
+                "tools", List.of(Map.of("type", "custom", "name", "apply_patch", "description", "Patch files",
+                        "format", Map.of("type", "grammar", "syntax", "lark", "definition", "start: /.+/"))),
+                "tool_choice", Map.of("type", "custom", "name", "apply_patch"));
+        Map<String, Object> chat = OpenAiResponsesController.toChatBody(body, List.of());
+        Map<?, ?> fn = (Map<?, ?>) ((Map<?, ?>) ((List<?>) chat.get("tools")).get(0)).get("function");
+        assertThat(fn.get("name")).isEqualTo("apply_patch");
+        assertThat(fn.get("description")).isEqualTo("Patch files\n\nFormat:\n```lark\nstart: /.+/\n```");
+        assertThat(((Map<?, ?>) fn.get("parameters")).get("required")).isEqualTo(List.of("content"));
+        assertThat(chat.get("tool_choice")).isEqualTo(Map.of("type", "function", "function", Map.of("name", "apply_patch")));
+        List<?> msgs = (List<?>) chat.get("messages");
+        Map<?, ?> replayed = (Map<?, ?>) ((List<?>) ((Map<?, ?>) msgs.get(1)).get("tool_calls")).get(0);
+        assertThat(((Map<?, ?>) replayed.get("function")).get("arguments")).isEqualTo("{\"content\":\"*** Begin\"}");
+        assertThat(((Map<?, ?>) msgs.get(2)).get("role")).isEqualTo("tool");
+
+        // blocking answer: the call of a custom tool becomes a custom_tool_call with the content unwrapped
+        var f = RouterTestSupportAccess.scriptedToolThenText("a", "apply_patch", "{\"content\":\"*** Begin Patch\"}", "unused");
+        String out = call(mvc(f), "{\"model\":\"a/m\",\"input\":\"x\",\"tools\":[{\"type\":\"custom\",\"name\":\"apply_patch\"}]}");
+        assertThat(out).contains("\"type\":\"custom_tool_call\"").contains("\"input\":\"*** Begin Patch\"")
+                .contains("\"id\":\"ctc_").doesNotContain("\"arguments\"");
+
+        // stream: custom_tool_call_input events
+        var call = new LlmToolCall("c1", "apply_patch", "{\"content\":\"diff\"}");
+        var chunks = Flux.just(new LlmStreamChunk("s", "a", "m", "", false, null, null, List.of(call)),
+                LlmStreamChunk.done("s", "a", "m", LlmUsage.of(3, 2)));
+        var events = OpenAiResponsesController.sse(chunks, Map.of("model", "m", "tools",
+                List.of(Map.of("type", "custom", "name", "apply_patch"))), "m", "resp_1", (r, a) -> { }).collectList().block();
+        assertThat(events.stream().map(e -> e.event()).toList()).containsSubsequence("response.output_item.added",
+                "response.custom_tool_call_input.delta", "response.custom_tool_call_input.done", "response.output_item.done");
+        assertThat(events.get(events.size() - 1).data()).contains("\"input\":\"diff\"");
+    }
+
     private String call(MockMvc m, String json) throws Exception {
         var started = m.perform(post("/v1/responses").contentType(MediaType.APPLICATION_JSON).content(json))
                 .andExpect(request().asyncStarted()).andReturn();

@@ -143,6 +143,26 @@ public final class OpenAiChatSupport {
         if (req.getToolChoice() != null) {
             opts.toolChoice(req.getToolChoice());
         }
+        if (allStrict(req)) {
+            opts.strict(true);
+        }
+    }
+
+    /**
+     * True when every function tool asks for {@code strict:true}. Spring AI applies one {@code strict} flag to all
+     * tools, so a mix of strict and non-strict tools is sent non-strict.
+     */
+    static boolean allStrict(LlmChatRequest req) {
+        boolean any = false;
+        for (Map<String, Object> t : req.getTools()) {
+            if (t.get("function") instanceof Map<?, ?> fn && fn.get("name") != null) {
+                if (!Boolean.TRUE.equals(fn.get("strict"))) {
+                    return false;
+                }
+                any = true;
+            }
+        }
+        return any;
     }
 
     /**

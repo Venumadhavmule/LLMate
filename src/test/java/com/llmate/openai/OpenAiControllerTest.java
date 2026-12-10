@@ -199,4 +199,15 @@ class OpenAiControllerTest {
                 "stream", true, "messages", java.util.List.of(java.util.Map.of("role", "user", "content", "hi"))), java.util.Map.of()))
                 .isInstanceOf(OpenAiController.OpenAiBadRequest.class);
     }
+
+    @Test
+    void toolChoiceIsValidatedAndNormalised() {
+        var msgs = java.util.List.of(java.util.Map.of("role", "user", "content", "hi"));
+        var req = OpenAiController.toChatRequest(java.util.Map.of("model", "m", "messages", msgs,
+                "tool_choice", java.util.Map.of("type", "none")), java.util.Map.of());
+        assertThat(req.getToolChoice()).isEqualTo("none");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> OpenAiController.toChatRequest(java.util.Map.of("model", "m",
+                "messages", msgs, "tool_choice", java.util.Map.of("type", "function")), java.util.Map.of()))
+                .isInstanceOf(OpenAiController.OpenAiBadRequest.class).hasMessageContaining("Invalid tool choice");
+    }
 }
