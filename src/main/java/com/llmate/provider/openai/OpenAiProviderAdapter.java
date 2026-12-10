@@ -63,6 +63,8 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
     private final OpenAiEmbeddingModel embeddingModel;
     private final java.util.Optional<org.springframework.ai.openai.OpenAiImageModel> imageModel;
     private final java.util.Optional<org.springframework.ai.openai.OpenAiAudioTranscriptionModel> transcriptionModel;
+    /** Audio translation (not in Spring AI): set with the transcription model on the global adapter, else null. */
+    private final OpenAiAudioTranslator translator;
     private final java.util.Optional<org.springframework.ai.openai.OpenAiAudioSpeechModel> speechModel;
     private final java.util.Optional<org.springframework.ai.openai.OpenAiModerationModel> moderationModel;
 
@@ -91,6 +93,7 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
         this.embeddingModel = OpenAiEmbeddingModel.builder().options(embOpts.build()).build();
         this.imageModel = java.util.Optional.empty();
         this.transcriptionModel = java.util.Optional.empty();
+        this.translator = null;
         this.speechModel = java.util.Optional.empty();
         this.moderationModel = java.util.Optional.empty();
         log.info("LLMate >> OpenAI deployment {} ready -> {}", id, d.baseUrl());
@@ -121,7 +124,7 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
         }
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
+    /** Global adapter without audio translation (tests and callers that do not wire a base URL). */
     public OpenAiProviderAdapter(
             OpenAiChatModel chatModel,
             OpenAiEmbeddingModel embeddingModel,
@@ -129,11 +132,26 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
             java.util.Optional<org.springframework.ai.openai.OpenAiAudioTranscriptionModel> transcriptionModel,
             java.util.Optional<org.springframework.ai.openai.OpenAiAudioSpeechModel> speechModel,
             java.util.Optional<org.springframework.ai.openai.OpenAiModerationModel> moderationModel) {
+        this(chatModel, embeddingModel, imageModel, transcriptionModel, speechModel, moderationModel, null, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public OpenAiProviderAdapter(
+            OpenAiChatModel chatModel,
+            OpenAiEmbeddingModel embeddingModel,
+            java.util.Optional<org.springframework.ai.openai.OpenAiImageModel> imageModel,
+            java.util.Optional<org.springframework.ai.openai.OpenAiAudioTranscriptionModel> transcriptionModel,
+            java.util.Optional<org.springframework.ai.openai.OpenAiAudioSpeechModel> speechModel,
+            java.util.Optional<org.springframework.ai.openai.OpenAiModerationModel> moderationModel,
+            @org.springframework.beans.factory.annotation.Value("${spring.ai.openai.base-url:https://api.openai.com}") String baseUrl,
+            @org.springframework.beans.factory.annotation.Value("${spring.ai.openai.api-key:}") String apiKey) {
         this.id = "openai";
         this.chatModel = chatModel;
         this.embeddingModel = embeddingModel;
         this.imageModel = imageModel;
         this.transcriptionModel = transcriptionModel;
+        this.translator = transcriptionModel.isPresent() && baseUrl != null
+                ? new OpenAiAudioTranslator(baseUrl, apiKey, null) : null;
         this.speechModel = speechModel;
         this.moderationModel = moderationModel;
         log.info("LLMate >> OpenAI provider ready");
@@ -346,6 +364,22 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
             }
             return new LlmTranscriptionResponse(providerId(), request.getModel(), response.getResult().getOutput(), language,
                     duration, null, tokens);
+        } catch (Exception ex) {
+            throw mapException(providerId(), ex);
+        }
+    }
+
+    /** Audio translation to English text ({@code /audio/translations}); unsupported without the global transcription model. */
+    @Override
+    public LlmTranscriptionResponse translate(LlmTranscriptionRequest request) {
+        if (translator == null) {
+            throw new UnsupportedOperationException("OpenAI audio translation is not configured");
+        }
+        log.debug("OpenAI > translate model={}", request.getModel());
+        try {
+            return translator.translate(request);
+        } catch (LlmException ex) {
+            throw ex;
         } catch (Exception ex) {
             throw mapException(providerId(), ex);
         }

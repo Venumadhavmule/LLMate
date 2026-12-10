@@ -766,6 +766,17 @@ public class LlmController {
         if (cost != null) {
             ok.header("x-llmate-response-cost", fmtCost(cost));
         }
+        String fmt = responseFormat == null ? "json" : responseFormat;
+        if (fmt.equals("text")) {
+            return ok.contentType(MediaType.TEXT_PLAIN).body(response.getText());
+        }
+        if (fmt.equals("srt") || fmt.equals("vtt")) {
+            if (response.getSegments() == null || response.getSegments().isEmpty()) {
+                return ResponseEntity.badRequest().body(ErrorDto.of("InvalidRequest",
+                        "response_format " + fmt + " needs segment timestamps, which this provider did not return"));
+            }
+            return ok.contentType(MediaType.TEXT_PLAIN).body(subtitles(response.getSegments(), fmt.equals("vtt")));
+        }
         var body = new java.util.LinkedHashMap<String, Object>();
         body.put("text", response.getText());
         if (response.getLanguage() != null) {
@@ -780,6 +791,25 @@ public class LlmController {
         body.put("provider", response.getProvider());
         body.put("model", response.getModel());
         return ok.contentType(MediaType.APPLICATION_JSON).body(body);
+    }
+
+    /** SubRip ({@code 00:00:01,500}) or WebVTT ({@code 00:00:01.500}, header line) text of timed segments. */
+    public static String subtitles(List<LlmTranscriptionResponse.Segment> segments, boolean vtt) {
+        StringBuilder sb = new StringBuilder(vtt ? "WEBVTT\n\n" : "");
+        int i = 1;
+        for (var sg : segments) {
+            if (!vtt) {
+                sb.append(i++).append('\n');
+            }
+            sb.append(stamp(sg.getStart(), vtt)).append(" --> ").append(stamp(sg.getEnd(), vtt)).append('\n')
+                    .append(sg.getText() == null ? "" : sg.getText().strip()).append("\n\n");
+        }
+        return sb.toString();
+    }
+
+    private static String stamp(double sec, boolean vtt) {
+        long ms = Math.round(sec * 1000);
+        return String.format("%02d:%02d:%02d%c%03d", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, vtt ? '.' : ',', ms % 1000);
     }
 
     // ==============================================================

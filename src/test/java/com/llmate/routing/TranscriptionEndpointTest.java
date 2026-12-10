@@ -83,4 +83,28 @@ class TranscriptionEndpointTest {
         assertThat(h.handleTooLarge(new org.springframework.web.multipart.MaxUploadSizeExceededException(1)).getStatusCode().value())
                 .isEqualTo(413);
     }
+
+    @Test
+    void textFormatIsPlainAndSubtitlesNeedSegments() throws Exception {
+        MockMvc m = mvc(new SttAdapter());
+        m.perform(multipart("/api/v1/audio/transcriptions")
+                        .file(new MockMultipartFile("file", "a.wav", "audio/wav", new byte[] {1}))
+                        .param("model", "whisper-1").param("provider", "openai").param("response_format", "text"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Type", org.hamcrest.Matchers.startsWith("text/plain")))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content().string("hello world"));
+        m.perform(multipart("/api/v1/audio/transcriptions")
+                        .file(new MockMultipartFile("file", "a.wav", "audio/wav", new byte[] {1}))
+                        .param("model", "whisper-1").param("provider", "openai").param("response_format", "srt"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void subtitleFormats() {
+        var seg = List.of(new com.llmate.model.LlmTranscriptionResponse.Segment(0, 0.0, 1.5, " Hi "),
+                new com.llmate.model.LlmTranscriptionResponse.Segment(1, 3661.25, 3662, "Bye"));
+        assertThat(com.llmate.controller.LlmController.subtitles(seg, false))
+                .isEqualTo("1\n00:00:00,000 --> 00:00:01,500\nHi\n\n2\n01:01:01,250 --> 01:01:02,000\nBye\n\n");
+        assertThat(com.llmate.controller.LlmController.subtitles(seg, true)).startsWith("WEBVTT\n\n00:00:00.000 --> 00:00:01.500\nHi");
+    }
 }

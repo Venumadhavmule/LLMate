@@ -1189,6 +1189,18 @@ public class LlmGateway {
                 });
     }
 
+    /** Translate audio to English text: the non-chat call loop, like transcription (retries, fallbacks, cooldowns). Not cached. */
+    public OpResult<LlmTranscriptionResponse> translateWithMeta(LlmTranscriptionRequest request, Integer numRetries,
+            Double timeout, Set<String> tags) {
+        return nonChat.callOpMeta(LlmCapability.AUDIO_TRANSCRIPTION, request.getProvider(), request.getModel(), numRetries,
+                timeout, tags, r -> {
+                    LlmTranscriptionRequest routed = new LlmTranscriptionRequest(r.resolvedProvider(),
+                            modelOr(r, request.getModel()), request.getAudioResource(), null,
+                            request.getPrompt(), request.getResponseFormat(), request.getTemperature());
+                    return r.adapter().translate(routed);
+                });
+    }
+
     /**
      * Cost of a transcription (LiteLLM {@code cost/transcription}): per second of audio when the response gives its
      * duration; null when the duration or the price is unknown (the audio is not decoded to measure it).

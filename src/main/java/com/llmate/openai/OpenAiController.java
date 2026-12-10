@@ -545,6 +545,89 @@ public class OpenAiController {
         return withRateLimit(ResponseEntity.ok(), gateway, meta.servedBy()).contentType(MediaType.parseMediaType(mt)).body(r.getAudio());
     }
 
+    // ── audio transcriptions ─────────────────────────────────────────
+
+    private static final Set<String> TRANSCRIPTION_FORMATS = Set.of("json", "text", "srt", "vtt", "verbose_json");
+
+    /** OpenAI multipart body: {@code file} (required), {@code model} (required), {@code language}, {@code prompt}, ... */
+    @PostMapping(value = "/audio/transcriptions", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<?> audioTranscriptions(
+            @RequestParam(value = "file", required = false) org.springframework.web.multipart.MultipartFile file,
+            @RequestParam(value = "model", required = false) String model,
+            @RequestParam(value = "language", required = false) String language,
+            @RequestParam(value = "prompt", required = false) String prompt,
+            @RequestParam(value = "response_format", required = false) String responseFormat,
+            @RequestParam(value = "temperature", required = false) Float temperature) throws java.io.IOException {
+        return audioText(file, model, language, prompt, responseFormat, temperature, false);
+    }
+
+    /** OpenAI multipart translation: as transcriptions without {@code language}; the output is English text. */
+    @PostMapping(value = "/audio/translations", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<?> audioTranslations(
+            @RequestParam(value = "file", required = false) org.springframework.web.multipart.MultipartFile file,
+            @RequestParam(value = "model", required = false) String model,
+            @RequestParam(value = "prompt", required = false) String prompt,
+            @RequestParam(value = "response_format", required = false) String responseFormat,
+            @RequestParam(value = "temperature", required = false) Float temperature) throws java.io.IOException {
+        return audioText(file, model, null, prompt, responseFormat, temperature, true);
+    }
+
+    private ResponseEntity<?> audioText(org.springframework.web.multipart.MultipartFile file, String model, String language,
+            String prompt, String responseFormat, Float temperature, boolean translate) throws java.io.IOException {
+        if (file == null || file.isEmpty()) {
+            throw new OpenAiBadRequest("'file' is a required property", "file", "missing_required_parameter");
+        }
+        if (model == null || model.isBlank()) {
+            throw new OpenAiBadRequest("'model' is a required property", "model", "missing_required_parameter");
+        }
+        String fmt = responseFormat == null || responseFormat.isBlank() ? "json" : responseFormat;
+        if (!TRANSCRIPTION_FORMATS.contains(fmt)) {
+            throw new OpenAiBadRequest("unsupported response_format '" + fmt + "'", "response_format", "invalid_value");
+        }
+        String name = file.getOriginalFilename() == null || file.getOriginalFilename().isBlank() ? "audio"
+                : file.getOriginalFilename();
+        // the upstream reads the audio format from the file name
+        var audio = new org.springframework.core.io.ByteArrayResource(file.getBytes()) {
+            @Override
+            public String getFilename() {
+                return name;
+            }
+        };
+        var request = new LlmTranscriptionRequest(null, model, audio, language, prompt, fmt, temperature);
+        var meta = translate ? gateway.translateWithMeta(request, null, null, Set.of())
+                : gateway.transcribeWithMeta(request, null, null, Set.of());
+        LlmTranscriptionResponse r = meta.value();
+        ResponseEntity.BodyBuilder ok = withRateLimit(ResponseEntity.ok(), gateway, meta.servedBy());
+        Double cost = gateway.transcriptionCostOfServed(meta.servedBy(), r);
+        gateway.recordSpendOfServed(meta.servedBy(), cost);
+        if (fmt.equals("text")) {
+            return ok.contentType(MediaType.TEXT_PLAIN).body(r.getText());
+        }
+        if (fmt.equals("srt") || fmt.equals("vtt")) {
+            if (r.getSegments() == null || r.getSegments().isEmpty()) {
+                throw new OpenAiBadRequest("response_format '" + fmt + "' needs segment timestamps, which this provider"
+                        + " did not return", "response_format", "unsupported_value");
+            }
+            return ok.contentType(MediaType.TEXT_PLAIN)
+                    .body(com.llmate.controller.LlmController.subtitles(r.getSegments(), fmt.equals("vtt")));
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("text", r.getText());
+        if (fmt.equals("verbose_json")) {
+            out.put("task", "transcribe");
+            if (r.getLanguage() != null) {
+                out.put("language", r.getLanguage());
+            }
+            if (r.getDuration() != null) {
+                out.put("duration", r.getDuration());
+            }
+            if (r.getSegments() != null) {
+                out.put("segments", r.getSegments());
+            }
+        }
+        return ok.contentType(MediaType.APPLICATION_JSON).body(out);
+    }
+
     // ── images ───────────────────────────────────────────────────────
 
     private static final Set<String> IMAGE_OPTIONS = Set.of("response_format", "background", "output_format",

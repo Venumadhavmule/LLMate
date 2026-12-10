@@ -89,6 +89,16 @@ public interface LlmProviderAdapter {
     }
 
     /**
+     * Translate audio to English text (LiteLLM {@code audio_translation}, OpenAI {@code /audio/translations}).
+     * Only the response formats and the prompt / temperature of the request apply; the language is not an input.
+     */
+    default LlmTranscriptionResponse translate(LlmTranscriptionRequest request) {
+        throw new UnsupportedOperationException(
+                "Provider '" + providerId() + "' does not support audio translation. " +
+                        "Use a provider with LlmCapability.AUDIO_TRANSCRIPTION.");
+    }
+
+    /**
      * Transcribe audio to text (Whisper, Azure Speech, etc.).
      */
     default LlmTranscriptionResponse transcribe(LlmTranscriptionRequest request) {
