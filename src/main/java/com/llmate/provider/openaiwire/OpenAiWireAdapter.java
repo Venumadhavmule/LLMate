@@ -221,6 +221,18 @@ public class OpenAiWireAdapter implements LlmProviderAdapter {
     @Override
     public com.llmate.model.LlmPassthroughResponse passthrough(com.llmate.model.LlmPassthroughRequest request) {
         try {
+            if (request.stream()) {
+                HttpResponse<java.io.InputStream> sr = client.sendStream(request.method(), request.path(), request.query(),
+                        request.contentType(), request.body());
+                if (sr.statusCode() / 100 != 2) {
+                    try (var in = sr.body()) {
+                        throw OpenAiWireClient.httpError(id, sr.statusCode(), sr.headers().allValues("retry-after"),
+                                new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+                    }
+                }
+                return new com.llmate.model.LlmPassthroughResponse(sr.statusCode(),
+                        sr.headers().firstValue("content-type").orElse(null), null, sr.body());
+            }
             HttpResponse<byte[]> r = client.send(request.method(), request.path(), request.query(), request.contentType(),
                     request.body());
             if (r.statusCode() / 100 != 2) {

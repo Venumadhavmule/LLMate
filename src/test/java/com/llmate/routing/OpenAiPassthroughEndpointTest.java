@@ -29,6 +29,7 @@ class OpenAiPassthroughEndpointTest {
     static final class Wire implements LlmProviderAdapter {
         final List<LlmPassthroughRequest> calls = new ArrayList<>();
         final Set<LlmCapability> caps;
+        String answer = "{\"id\":\"file-1\",\"object\":\"file\"}";
 
         Wire(Set<LlmCapability> caps) {
             this.caps = caps;
@@ -39,7 +40,11 @@ class OpenAiPassthroughEndpointTest {
         @Override public LlmChatResponse chat(LlmChatRequest r) { throw new UnsupportedOperationException(); }
         @Override public LlmPassthroughResponse passthrough(LlmPassthroughRequest r) {
             calls.add(r);
-            return new LlmPassthroughResponse(200, "application/json", "{\"id\":\"file-1\",\"object\":\"file\"}".getBytes(StandardCharsets.UTF_8));
+            if (r.stream()) {
+                return new LlmPassthroughResponse(200, "text/event-stream", null,
+                        new java.io.ByteArrayInputStream(answer.getBytes(StandardCharsets.UTF_8)));
+            }
+            return new LlmPassthroughResponse(200, "application/json", answer.getBytes(StandardCharsets.UTF_8));
         }
     }
 
@@ -83,6 +88,26 @@ class OpenAiPassthroughEndpointTest {
         assertThat(c.contentType()).startsWith("multipart/form-data; boundary=");
         assertThat(body).contains("name=\"model\"", "\r\n\r\ngpt-image-1\r\n", "filename=\"a.png\"", "Content-Type: image/png")
                 .doesNotContain("a/gpt-image-1");
+    }
+
+    @Test
+    void imageEditAnswerIsPricedAndForwardedUnchanged() throws Exception {
+        Wire a = new Wire(Set.of(LlmCapability.PASSTHROUGH));
+        a.answer = "{\"created\":1,\"data\":[{\"b64_json\":\"AA\"},{\"b64_json\":\"BB\"}],\"size\":\"1024x1024\",\"quality\":\"high\"}";
+        var model = new MockPart("model", "a/gpt-image-1".getBytes(StandardCharsets.UTF_8));
+        model.getHeaders().add("Content-Disposition", "form-data; name=\"model\"");
+        mvc(a, null).perform(multipart("/v1/images/edits").part(model)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(2)).andExpect(jsonPath("$.size").value("1024x1024"));
+    }
+
+    @Test
+    void streamedImageEditIsRelayed() throws Exception {
+        Wire a = new Wire(Set.of(LlmCapability.PASSTHROUGH));
+        a.answer = "data: {\"type\":\"image_edit.completed\",\"size\":\"1024x1024\"}\n\n";
+        mvc(a, null).perform(post("/v1/images/edits").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"model\":\"a/gpt-image-1\",\"prompt\":\"x\",\"stream\":true}"))
+                .andExpect(status().isOk()).andExpect(content().string(a.answer));
+        assertThat(a.calls.get(0).stream()).isTrue();
     }
 
     @Test

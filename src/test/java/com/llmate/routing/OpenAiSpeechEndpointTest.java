@@ -56,5 +56,22 @@ class OpenAiSpeechEndpointTest {
         m.perform(post("/v1/audio/speech").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"model\":\"a/tts-1\",\"input\":\"x\"}"))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.param").value("voice"));
+
+        m.perform(post("/v1/audio/speech").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"model\":\"a/tts-1\",\"input\":\"x\",\"voice\":\"nova\",\"stream_format\":\"sse\"}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.param").value("stream_format"));
+        m.perform(post("/v1/images/generations").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"model\":\"a/img\",\"prompt\":\"cat\",\"stream\":true}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.param").value("stream"));
+        m.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart("/v1/audio/transcriptions")
+                .file(new org.springframework.mock.web.MockMultipartFile("file", "a.wav", "audio/wav", new byte[] {1}))
+                .param("model", "a/whisper").param("stream", "true"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.param").value("stream"))
+                .andExpect(jsonPath("$.error.code").value("unsupported_parameter"));
+        m.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart("/v1/audio/transcriptions")
+                .file(new org.springframework.mock.web.MockMultipartFile("file", "a.wav", "audio/wav", new byte[] {1}))
+                .param("model", "a/whisper").param("timestamp_granularities[]", "word"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.param").value("timestamp_granularities"))
+                .andExpect(jsonPath("$.error.code").value("unsupported_parameter"));
     }
 }

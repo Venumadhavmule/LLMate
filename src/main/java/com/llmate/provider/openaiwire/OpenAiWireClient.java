@@ -89,6 +89,16 @@ final class OpenAiWireClient {
     /** Any method with raw bytes; the answer body is returned whatever the status (the caller maps errors). */
     HttpResponse<byte[]> send(String method, String path, String query, String contentType, byte[] body)
             throws IOException, InterruptedException {
+        return http.send(rawRequest(method, path, query, contentType, body), HttpResponse.BodyHandlers.ofByteArray());
+    }
+
+    /** As {@link #send}, the answer body as a stream read while it arrives (the caller closes it). */
+    HttpResponse<java.io.InputStream> sendStream(String method, String path, String query, String contentType, byte[] body)
+            throws IOException, InterruptedException {
+        return http.send(rawRequest(method, path, query, contentType, body), HttpResponse.BodyHandlers.ofInputStream());
+    }
+
+    private HttpRequest rawRequest(String method, String path, String query, String contentType, byte[] body) {
         HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url(path, query)))
                 .method(method, body == null || body.length == 0 ? HttpRequest.BodyPublishers.noBody()
                         : HttpRequest.BodyPublishers.ofByteArray(body));
@@ -102,7 +112,7 @@ final class OpenAiWireClient {
         if (timeout != null) {
             b.timeout(timeout);
         }
-        return http.send(b.build(), HttpResponse.BodyHandlers.ofByteArray());
+        return b.build();
     }
 
     private HttpRequest request(String path, String json) {

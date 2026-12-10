@@ -529,10 +529,96 @@ public class OpenAiController {
         return withRateLimit(ResponseEntity.ok(), gateway, servedBy).contentType(MediaType.APPLICATION_JSON).body(out);
     }
 
+    /**
+     * Relays a streamed answer (image SSE events, speech chunks) of a wire deployment as it arrives, as LiteLLM relays the
+     * upstream stream; other providers answer {@code refusal}. Image streams are priced from their {@code *.completed} events.
+     */
+    private ResponseEntity<?> relayStream(String path, Map<String, Object> body, String model, OpenAiBadRequest refusal,
+            int speechChars, jakarta.servlet.http.HttpServletResponse http) throws java.io.IOException {
+        var req = new com.llmate.model.LlmPassthroughRequest("POST", path, null, "application/json", null, m -> {
+            Map<String, Object> b = new LinkedHashMap<>(body);
+            b.put("model", m);
+            try {
+                return new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsBytes(b);
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException(e);
+            }
+        }, true);
+        return relayRequest(req, path, model, refusal, speechChars, http);
+    }
+
+    private ResponseEntity<?> relayRequest(com.llmate.model.LlmPassthroughRequest req, String path, String model,
+            OpenAiBadRequest refusal, int speechChars, jakarta.servlet.http.HttpServletResponse http) throws java.io.IOException {
+        com.llmate.gateway.NonChatCallLoop.OpResult<com.llmate.model.LlmPassthroughResponse> meta;
+        try {
+            meta = gateway.passthroughWithMeta(model, req, Set.of());
+        } catch (com.llmate.exception.LlmNoProviderFoundException | com.llmate.exception.LlmNoDeploymentException
+                | UnsupportedOperationException e) {
+            throw refusal;
+        }
+        if (speechChars > 0) {
+            gateway.recordSpendOfServed(meta.servedBy(), gateway.characterCostOfServed(meta.servedBy(), speechChars));
+        }
+        var up = meta.value();
+        // written straight to the servlet response: a ResponseEntity<?> cannot carry a StreamingResponseBody
+        var ok = withRateLimit(ResponseEntity.ok(), gateway, meta.servedBy());
+        ok.build().getHeaders().forEach((k, v) -> v.forEach(x -> http.addHeader(k, x)));
+        http.setStatus(200);
+        if (up.contentType() != null) {
+            http.setContentType(up.contentType());
+        }
+        boolean images = path.startsWith("/images/");
+        var tail = new StringBuilder();
+        int completed = 0;
+        String size = null;
+        String quality = null;
+        try (var in = up.stream(); var os = http.getOutputStream()) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                os.write(buf, 0, n);
+                os.flush();
+                if (images) {
+                    // a copy of the text, scanned line by line for the final events (the relayed bytes are untouched)
+                    tail.append(new String(buf, 0, n, java.nio.charset.StandardCharsets.ISO_8859_1));
+                    int nl;
+                    while ((nl = tail.indexOf("\n")) >= 0) {
+                        String line = tail.substring(0, nl).trim();
+                        tail.delete(0, nl + 1);
+                        if (line.startsWith("data:") && line.contains(".completed\"")) {
+                            try {
+                                var ev = new com.fasterxml.jackson.databind.ObjectMapper().readTree(line.substring(5).trim());
+                                completed++;
+                                if (ev.hasNonNull("size")) {
+                                    size = ev.get("size").asText();
+                                }
+                                if (ev.hasNonNull("quality")) {
+                                    quality = ev.get("quality").asText();
+                                }
+                            } catch (java.io.IOException ignored) {
+                                // not an event we understand: relayed all the same
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            if (completed > 0) {
+                try {
+                    gateway.recordSpendOfServed(meta.servedBy(), gateway.imageCostOfServed(meta.servedBy(), completed, size, quality));
+                } catch (RuntimeException ignored) {
+                    // unpriced model
+                }
+            }
+        }
+        return null;
+    }
+
     // ── audio speech ─────────────────────────────────────────────────
 
     @PostMapping("/audio/speech")
-    public ResponseEntity<byte[]> audioSpeech(@RequestBody Map<String, Object> body) {
+    public ResponseEntity<?> audioSpeech(@RequestBody Map<String, Object> body,
+            jakarta.servlet.http.HttpServletResponse http) throws java.io.IOException {
         if (!(body.get("input") instanceof String input) || input.isBlank()) {
             throw new OpenAiBadRequest("'input' is a required property", "input", "missing_required_parameter");
         }
@@ -547,6 +633,11 @@ public class OpenAiController {
         String format = body.get("response_format") instanceof String f ? f : "mp3";
         if (!Set.of("mp3", "opus", "aac", "flac", "wav", "pcm").contains(format)) {
             throw new OpenAiBadRequest("unsupported response_format '" + format + "'", "response_format", "invalid_value");
+        }
+        if ("sse".equals(body.get("stream_format"))) {
+            var refusal = new OpenAiBadRequest("stream_format 'sse' needs an openai-passthrough deployment", "stream_format",
+                    "unsupported_value");
+            return relayStream("/audio/speech", body, model, refusal, input.length(), http);
         }
         float speed = body.get("speed") instanceof Number n ? n.floatValue() : 1.0f;
         var meta = gateway.textToSpeechWithMeta(new LlmTtsRequest(null, model, input, voice, speed, format,
@@ -577,8 +668,64 @@ public class OpenAiController {
             @RequestParam(value = "language", required = false) String language,
             @RequestParam(value = "prompt", required = false) String prompt,
             @RequestParam(value = "response_format", required = false) String responseFormat,
-            @RequestParam(value = "temperature", required = false) Float temperature) throws java.io.IOException {
+            @RequestParam(value = "temperature", required = false) Float temperature,
+            @RequestParam(value = "stream", required = false) Boolean stream,
+            jakarta.servlet.http.HttpServletRequest http,
+            jakarta.servlet.http.HttpServletResponse httpResponse) throws java.io.IOException {
+        String extra = Boolean.TRUE.equals(stream) ? "stream" : null;
+        for (String n : List.of("timestamp_granularities", "include", "chunking_strategy", "known_speaker_names",
+                "known_speaker_references")) {
+            if (extra == null && (http.getParameter(n) != null || http.getParameter(n + "[]") != null)) {
+                extra = n;
+            }
+        }
+        if (extra != null) {
+            return forwardTranscription(http, httpResponse, model, extra, Boolean.TRUE.equals(stream));
+        }
         return audioText(file, model, language, prompt, responseFormat, temperature, false);
+    }
+
+    /**
+     * Fields LLMate cannot produce itself (word timestamps, diarization, logprobs, {@code stream}) are forwarded as the
+     * multipart arrived to an {@code openai-passthrough} deployment, as with streamed images; other groups answer 400.
+     */
+    private ResponseEntity<?> forwardTranscription(jakarta.servlet.http.HttpServletRequest http,
+            jakarta.servlet.http.HttpServletResponse httpResponse, String model, String field, boolean stream)
+            throws java.io.IOException {
+        if (model == null || model.isBlank()) {
+            throw new OpenAiBadRequest("'model' is a required property", "model", "missing_required_parameter");
+        }
+        var refusal = new OpenAiBadRequest("'" + field + "' is not supported on audio transcriptions without an"
+                + " openai-passthrough deployment", field, "unsupported_parameter");
+        var mp = MultipartBody.of(http);
+        var req = new com.llmate.model.LlmPassthroughRequest("POST", "/audio/transcriptions", null, mp.contentType(),
+                mp.build().apply(null), mp.build(), stream);
+        if (stream) {
+            return relayRequest(req, "/audio/transcriptions", model, refusal, 0, httpResponse);
+        }
+        com.llmate.gateway.NonChatCallLoop.OpResult<com.llmate.model.LlmPassthroughResponse> meta;
+        try {
+            meta = gateway.passthroughWithMeta(model, req, Set.of());
+        } catch (com.llmate.exception.LlmNoProviderFoundException | com.llmate.exception.LlmNoDeploymentException
+                | UnsupportedOperationException e) {
+            throw refusal;
+        }
+        var r = meta.value();
+        if (r.status() / 100 == 2) {
+            try {
+                var json = new com.fasterxml.jackson.databind.ObjectMapper().readTree(r.body());
+                if (json.path("duration").isNumber()) {
+                    gateway.recordSpendOfServed(meta.servedBy(), gateway.secondCostOfServed(meta.servedBy(), json.get("duration").asDouble()));
+                }
+            } catch (java.io.IOException | RuntimeException ignored) {
+                // text / srt / vtt bodies, or an unpriced model
+            }
+        }
+        var ok = withRateLimit(ResponseEntity.status(r.status()), gateway, meta.servedBy());
+        if (r.contentType() != null) {
+            ok.contentType(MediaType.parseMediaType(r.contentType()));
+        }
+        return ok.body(r.body());
     }
 
     /** OpenAI multipart translation: as transcriptions without {@code language}; the output is English text. */
@@ -588,8 +735,19 @@ public class OpenAiController {
             @RequestParam(value = "model", required = false) String model,
             @RequestParam(value = "prompt", required = false) String prompt,
             @RequestParam(value = "response_format", required = false) String responseFormat,
-            @RequestParam(value = "temperature", required = false) Float temperature) throws java.io.IOException {
+            @RequestParam(value = "temperature", required = false) Float temperature,
+            jakarta.servlet.http.HttpServletRequest http) throws java.io.IOException {
+        refuseUnsupportedAudioFields(http);
         return audioText(file, model, null, prompt, responseFormat, temperature, true);
+    }
+
+    /** Fields that would change the output are refused (400) rather than silently ignored; {@code name} and {@code name[]} both match. */
+    private static void refuseUnsupportedAudioFields(jakarta.servlet.http.HttpServletRequest http, String... names) {
+        for (String n : names) {
+            if (http.getParameter(n) != null || http.getParameter(n + "[]") != null) {
+                throw new OpenAiBadRequest("'" + n + "' is not supported on audio transcriptions", n, "unsupported_parameter");
+            }
+        }
     }
 
     private ResponseEntity<?> audioText(org.springframework.web.multipart.MultipartFile file, String model, String language,
@@ -654,9 +812,15 @@ public class OpenAiController {
             "output_compression", "moderation", "user");
 
     @PostMapping("/images/generations")
-    public ResponseEntity<Map<String, Object>> imageGenerations(@RequestBody Map<String, Object> body) {
+    public ResponseEntity<?> imageGenerations(@RequestBody Map<String, Object> body,
+            jakarta.servlet.http.HttpServletResponse http) throws java.io.IOException {
         if (!(body.get("prompt") instanceof String prompt) || prompt.isBlank()) {
             throw new OpenAiBadRequest("'prompt' is a required property", "prompt", "missing_required_parameter");
+        }
+        if (Boolean.TRUE.equals(body.get("stream"))) {
+            var refusal = new OpenAiBadRequest("'stream' on image generation needs an openai-passthrough deployment", "stream",
+                    "unsupported_parameter");
+            return relayStream("/images/generations", body, body.get("model") instanceof String m ? m : "dall-e-2", refusal, 0, http);
         }
         Map<String, Object> options = new LinkedHashMap<>();
         for (String k : IMAGE_OPTIONS) {
