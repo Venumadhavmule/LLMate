@@ -16,6 +16,10 @@ public final class RouterTestSupportAccess {
         public int callCount() {
             return adapter.calls.size();
         }
+
+        public com.llmate.model.LlmChatRequest lastRequest() {
+            return adapter.calls.get(adapter.calls.size() - 1);
+        }
     }
 
     public static Fixture scripted(String id, String text) {

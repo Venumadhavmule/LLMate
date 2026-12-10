@@ -146,6 +146,13 @@ public class LlmChatRequest {
             return this;
         }
 
+        /** Leaves temperature and max tokens unset (null) instead of the 0.7 / 4096 defaults (OpenAI mode: the provider decides). */
+        public Builder noSamplingDefaults() {
+            this.temperature = null;
+            this.maxTokens = null;
+            return this;
+        }
+
         public Builder temperature(double v) {
             this.temperature = v;
             return this;
