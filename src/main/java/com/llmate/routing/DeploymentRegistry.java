@@ -1379,7 +1379,15 @@ public class DeploymentRegistry {
     }
 
     public Optional<double[]> price(ProviderResolution r) {
-        Optional<Deployment> d = deploymentOf(r);
+        return price(deploymentOf(r), r);
+    }
+
+    /** {@link #price(ProviderResolution)} of a known deployment. */
+    public Optional<double[]> price(Deployment d) {
+        return price(Optional.of(d), null);
+    }
+
+    private Optional<double[]> price(Optional<Deployment> d, ProviderResolution r) {
         if (d.isPresent()) {
             double[] p = prices.get(d.get().id());
             if (p != null) {
@@ -1390,8 +1398,8 @@ public class DeploymentRegistry {
                 return Optional.of(new double[] {blended, blended});
             }
         }
-        String provider = d.map(Deployment::providerType).orElse(r.resolvedProvider());
-        String model = d.map(Deployment::model).orElse(r.resolvedModel());
+        String provider = d.map(Deployment::providerType).orElseGet(() -> r.resolvedProvider());
+        String model = d.map(Deployment::model).orElseGet(() -> r.resolvedModel());
         Optional<double[]> catalogue = (d.isPresent() ? info(d.get()) : catalog.find(provider, model))
                 .filter(i -> i.inCost() != null || i.outCost() != null).map(DeploymentRegistry::priceOf);
         double[] cache = d.map(x -> cacheOnlyPrices.get(x.id())).orElse(null);

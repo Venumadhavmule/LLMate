@@ -135,7 +135,8 @@ class OpenAiControllerTest {
         m.perform(get("/v1/models")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.object").value("list"))
                 .andExpect(jsonPath("$.data[0].object").value("model"))
-                .andExpect(jsonPath("$.data[0].owned_by").isString());
+                .andExpect(jsonPath("$.data[0].owned_by").isString())
+                .andExpect(jsonPath("$.data[0].created").value(1677610602));
         m.perform(get("/v1/models/fast")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.owned_by").value("llmate"));
         m.perform(get("/v1/models/nope")).andExpect(status().isNotFound())

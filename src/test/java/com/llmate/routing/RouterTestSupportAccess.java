@@ -44,6 +44,12 @@ public final class RouterTestSupportAccess {
 
     /** A scripted fake served through a configured model group {@code group} (its provider type is the fake factory's). */
     public static Fixture scriptedGroup(String id, String text, String group) {
+        return scriptedGroup(id, text, group, e -> { });
+    }
+
+    /** As {@link #scriptedGroup(String, String, String)}, the model-list entry adjusted by {@code entry} first. */
+    public static Fixture scriptedGroup(String id, String text, String group,
+            java.util.function.Consumer<LlmateProperties.ModelEntry> entry) {
         var a = new RouterTestSupport.FakeAdapter(id).thenOk(text);
         var props = new LlmateProperties();
         var e = new LlmateProperties.ModelEntry();
@@ -52,6 +58,7 @@ public final class RouterTestSupportAccess {
         e.setModel("m");
         e.setApiKey("k");
         e.setBaseUrl("http://x");
+        entry.accept(e);
         props.getModelList().add(e);
         var providers = new ProviderRegistry(List.of(a));
         var deployments = new DeploymentRegistry(props, providers, List.of(new DeploymentGroupTest.FakeFactory()), () -> 0.0);

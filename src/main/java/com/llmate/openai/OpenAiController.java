@@ -72,7 +72,8 @@ public class OpenAiController {
 
     private final LlmGateway gateway;
     private final LlmateProperties props;
-    private final long startedAt = System.currentTimeMillis() / 1000;
+    /** {@code created} of every model: LiteLLM's constant {@code DEFAULT_MODEL_CREATED_AT_TIME} (a stable value, not the startup time). */
+    static final long MODEL_CREATED = 1677610602L;
 
     public OpenAiController(LlmGateway gateway, LlmateProperties props) {
         this.gateway = gateway;
@@ -875,7 +876,7 @@ public class OpenAiController {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", id);
         m.put("object", "model");
-        m.put("created", startedAt);
+        m.put("created", MODEL_CREATED);
         m.put("owned_by", ownedBy(id));
         return m;
     }
