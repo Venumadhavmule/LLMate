@@ -44,11 +44,25 @@ class OpenAiCompletionsTest {
     @Test
     void unsupportedOptionsAreRefused() throws Exception {
         var f = RouterTestSupportAccess.scripted("a", "x");
-        mvc(f).perform(post("/v1/completions").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"model\":\"a/m\",\"prompt\":\"p\",\"best_of\":3}"))
-                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.param").value("best_of"));
+        MockMvc m = mvc(f);
+        var started = m.perform(post("/v1/completions").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"model\":\"a/m\",\"prompt\":\"p\",\"best_of\":3}")).andExpect(request().asyncStarted()).andReturn();
+        m.perform(asyncDispatch(started)).andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.param").value("best_of"));
         mvc(f).perform(post("/v1/completions").contentType(MediaType.APPLICATION_JSON).content("{\"model\":\"a/m\"}"))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.param").value("prompt"));
+    }
+
+    @Test
+    void nIsForwardedAndRefusedWithStream() throws Exception {
+        var f = RouterTestSupportAccess.scripted("a", "x");
+        MockMvc m = mvc(f);
+        var started = m.perform(post("/v1/completions").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"model\":\"a/m\",\"prompt\":\"p\",\"n\":2}")).andExpect(request().asyncStarted()).andReturn();
+        m.perform(asyncDispatch(started)).andExpect(status().isOk()).andExpect(jsonPath("$.choices[0].index").value(0));
+        assertThat(f.lastRequest().getProviderOptions()).containsEntry("n", 2);
+        m.perform(post("/v1/completions").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"model\":\"a/m\",\"prompt\":\"p\",\"n\":2,\"stream\":true}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.param").value("n"));
     }
 
     @Test

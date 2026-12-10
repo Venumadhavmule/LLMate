@@ -104,4 +104,26 @@ class OpenAiStreamRelayTest {
         String sent = new String(c.body(), StandardCharsets.ISO_8859_1);
         assertThat(sent).contains("name=\"timestamp_granularities[]\"");
     }
+
+    @Test
+    void completionsWithSuffixAreForwardedToTheWireDeployment() throws Exception {
+        Wire a = new Wire("application/json", "{\"object\":\"text_completion\",\"choices\":[{\"text\":\"x\"}]}");
+        var r = new RouterTestSupport.Rig();
+        r.registry = new com.llmate.provider.ProviderRegistry(List.of(a));
+        r.router = new LlmRouter(r.registry, r.props);
+        r.gateway = new com.llmate.gateway.LlmGateway(r.router, r.registry,
+                List.<com.llmate.filter.LlmRequestFilter>of(), new com.llmate.memory.LlmChatMemoryService(),
+                r.props, new RetryPolicy(r.props), RoutingMetrics.none(), r.sleeps::add, () -> 0.0);
+        MockMvc m = MockMvcBuilders.standaloneSetup(new com.llmate.openai.OpenAiCompletionsController(r.gateway))
+                .setControllerAdvice(new OpenAiExceptionHandler()).build();
+        var started = m.perform(post("/v1/completions").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"model\":\"a/davinci\",\"prompt\":\"p\",\"suffix\":\"s\"}"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.request().asyncStarted()).andReturn();
+        String out = m.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch(started))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(out).contains("text_completion");
+        LlmPassthroughRequest c = a.calls.get(0);
+        assertThat(c.path()).isEqualTo("/completions");
+        assertThat(new String(c.body(), StandardCharsets.UTF_8)).contains("\"suffix\":\"s\"").contains("\"model\":\"davinci\"");
+    }
 }

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.llmate.exception.LlmErrorCode;
 import com.llmate.exception.LlmException;
 import com.llmate.gateway.LlmGateway;
+import com.llmate.gateway.NonChatCallLoop;
 import com.llmate.model.*;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -17,7 +18,8 @@ import java.util.*;
 
 /**
  * Legacy {@code POST /v1/completions}: the prompt becomes one user message sent through the chat path (as LiteLLM's
- * {@code text_completion} does). One choice per prompt of an array; {@code n > 1}, {@code best_of > 1} and {@code suffix}
+ * {@code text_completion} does). One choice per prompt of an array; {@code n > 1} (non-stream; one choice per
+ * returned choice, a provider that ignores {@code n} returns one), {@code best_of > 1}, {@code suffix} and {@code n > 1} with stream
  * are refused. {@code echo} prepends the prompt to the text.
  */
 @RestController
@@ -34,13 +36,63 @@ public class OpenAiCompletionsController {
 
     @PostMapping("/completions")
     public Mono<ResponseEntity<Object>> completions(@RequestBody Map<String, Object> body, @RequestHeader Map<String, String> headers) {
-        for (String k : List.of("n", "best_of")) {
-            if (body.get(k) instanceof Number n && n.intValue() > 1) {
-                throw new OpenAiController.OpenAiBadRequest("'" + k + "' > 1 is not supported", k, "unsupported_parameter");
+        boolean stream0 = Boolean.TRUE.equals(body.get("stream"));
+        String extra = body.get("best_of") instanceof Number bo && bo.intValue() > 1 ? "best_of"
+                : body.get("suffix") != null ? "suffix" : body.get("logprobs") != null && !stream0 ? "logprobs" : null;
+        if (extra != null && !stream0 && body.get("model") instanceof String m0 && !m0.isBlank()) {
+            // fields the chat bridge cannot honour: the wire deployment of the group answers them as OpenAI does
+            return Mono.fromCallable(() -> forward(body, m0, extra)).subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic())
+                    .onErrorResume(NotForwardable.class, e -> e.field.equals("logprobs") ? chatBridge(body, headers) : Mono.error(e.refusal));
+        }
+        return chatBridge(body, headers);
+    }
+
+    private static final class NotForwardable extends RuntimeException {
+        final String field;
+        final OpenAiController.OpenAiBadRequest refusal;
+
+        NotForwardable(String field) {
+            super(field, null, false, false);
+            this.field = field;
+            this.refusal = new OpenAiController.OpenAiBadRequest("'" + field + "' needs an openai-passthrough deployment",
+                    field, "unsupported_parameter");
+        }
+    }
+
+    private ResponseEntity<Object> forward(Map<String, Object> body, String model, String field) {
+        var req = new LlmPassthroughRequest("POST", "/completions", null, "application/json", null, m -> {
+            Map<String, Object> b = new LinkedHashMap<>(body);
+            b.put("model", m);
+            try {
+                return MAPPER.writeValueAsBytes(b);
+            } catch (JsonProcessingException e) {
+                throw new IllegalStateException(e);
             }
+        });
+        NonChatCallLoop.OpResult<LlmPassthroughResponse> meta;
+        try {
+            meta = gateway.passthroughWithMeta(model, req, Set.of());
+        } catch (com.llmate.exception.LlmNoProviderFoundException | com.llmate.exception.LlmNoDeploymentException
+                | UnsupportedOperationException e) {
+            throw new NotForwardable(field);
+        }
+        var r = meta.value();
+        var ok = OpenAiController.withRateLimit(ResponseEntity.status(r.status()), gateway, meta.servedBy());
+        if (r.contentType() != null) {
+            ok.contentType(MediaType.parseMediaType(r.contentType()));
+        }
+        return ok.<Object>body(r.body());
+    }
+
+    private Mono<ResponseEntity<Object>> chatBridge(Map<String, Object> body, Map<String, String> headers) {
+        if (Boolean.TRUE.equals(body.get("stream")) && body.get("n") instanceof Number n && n.intValue() > 1) {
+            throw new OpenAiController.OpenAiBadRequest("'n' > 1 is not supported with stream", "n", "unsupported_parameter");
         }
         if (body.get("suffix") != null) {
-            throw new OpenAiController.OpenAiBadRequest("'suffix' is not supported", "suffix", "unsupported_parameter");
+            throw new OpenAiController.OpenAiBadRequest("'suffix' is not supported with stream", "suffix", "unsupported_parameter");
+        }
+        if (body.get("best_of") instanceof Number n && n.intValue() > 1) {
+            throw new OpenAiController.OpenAiBadRequest("'best_of' > 1 is not supported with stream", "best_of", "unsupported_parameter");
         }
         List<String> prompts = new ArrayList<>();
         Object p = body.get("prompt");
@@ -60,7 +112,7 @@ public class OpenAiCompletionsController {
         for (String prompt : prompts) {
             Map<String, Object> chat = new LinkedHashMap<>();
             for (String k : List.of("model", "temperature", "top_p", "max_tokens", "stop", "seed", "user", "x_llmate",
-                    "frequency_penalty", "presence_penalty", "logit_bias", "metadata")) {
+                    "frequency_penalty", "presence_penalty", "logit_bias", "metadata", "n")) {
                 if (body.get(k) != null) {
                     chat.put(k, body.get(k));
                 }
@@ -78,14 +130,16 @@ public class OpenAiCompletionsController {
                 String served = null;
                 for (int i = 0; i < reqs.size(); i++) {
                     LlmChatResponse r = gateway.chat(reqs.get(i));
-                    LlmChoice c = r.getChoices() == null || r.getChoices().isEmpty() ? null : r.getChoices().get(0);
-                    String text = c == null || c.getMessage() == null || c.getMessage().getContent() == null ? "" : c.getMessage().getContent();
-                    Map<String, Object> ch = new LinkedHashMap<>();
-                    ch.put("text", echo ? prompts.get(i) + text : text);
-                    ch.put("index", i);
-                    ch.put("logprobs", null);
-                    ch.put("finish_reason", c == null ? "stop" : finish(c.getFinishReason()));
-                    choices.add(ch);
+                    List<LlmChoice> cs = r.getChoices() == null || r.getChoices().isEmpty() ? java.util.Collections.singletonList(null) : r.getChoices();
+                    for (LlmChoice c : cs) {
+                        String text = c == null || c.getMessage() == null || c.getMessage().getContent() == null ? "" : c.getMessage().getContent();
+                        Map<String, Object> ch = new LinkedHashMap<>();
+                        ch.put("text", echo ? prompts.get(i) + text : text);
+                        ch.put("index", choices.size());
+                        ch.put("logprobs", null);
+                        ch.put("finish_reason", c == null ? "stop" : finish(c.getFinishReason()));
+                        choices.add(ch);
+                    }
                     if (r.getUsage() != null) {
                         pt += r.getUsage().getPromptTokens();
                         ct += r.getUsage().getCompletionTokens();
