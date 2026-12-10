@@ -65,6 +65,8 @@ public class OpenAiController {
         }
     }
 
+    private static final java.util.regex.Pattern EMPTY_CHOICES = java.util.regex.Pattern.compile("\"choices\"\\s*:\\s*\\[\\s*\\]");
+
     private static final ObjectMapper MAPPER = new ObjectMapper()
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
@@ -83,12 +85,15 @@ public class OpenAiController {
     public Mono<ResponseEntity<Object>> chatCompletions(@RequestBody Map<String, Object> body,
             @RequestHeader Map<String, String> headers) {
         LlmChatRequest req = toChatRequest(body, headers);
+        // raw mode: a wire deployment forwards the caller's body as is; the others ignore it
+        req.setWireBody(new LinkedHashMap<>(body));
+        req.setWireMessagesSnapshot(String.valueOf(req.getMessages()));
         boolean stream = Boolean.TRUE.equals(body.get("stream"));
         if (!stream) {
             return Mono.fromCallable(() -> {
                 LlmChatResponse r = gateway.chat(req);
                 return withRateLimit(ResponseEntity.ok(), gateway, r.getServedBy()).contentType(MediaType.APPLICATION_JSON)
-                        .<Object>body(chatResponse(r));
+                        .<Object>body(r.getWireBody() != null ? r.getWireBody() : chatResponse(r));
             }).subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic());
         }
         boolean includeUsage = body.get("stream_options") instanceof Map<?, ?> so && Boolean.TRUE.equals(so.get("include_usage"));
@@ -135,7 +140,17 @@ public class OpenAiController {
         boolean[] sawTools = {false};
         int[] toolIndex = {0};
         LlmUsage[] usage = {null};
+        boolean[] rawUsage = {false};
         Flux<ServerSentEvent<String>> events = chunks.concatMap(c -> {
+            if (c.getWireData() != null) {
+                // raw frame of a wire deployment: verbatim, except the usage-only frame the caller did not ask for
+                boolean usageOnly = c.getUsage() != null && EMPTY_CHOICES.matcher(c.getWireData()).find();
+                if (usageOnly && !includeUsage) {
+                    return Flux.empty();
+                }
+                rawUsage[0] |= usageOnly;
+                return Flux.just(ServerSentEvent.<String>builder(c.getWireData()).build());
+            }
             if (c.getId() != null && id[0] == null) {
                 id[0] = c.getId();
             }
@@ -179,7 +194,7 @@ public class OpenAiController {
         });
         Flux<ServerSentEvent<String>> tail = Flux.defer(() -> {
             List<ServerSentEvent<String>> t = new ArrayList<>();
-            if (includeUsage && usage[0] != null) {
+            if (includeUsage && usage[0] != null && !rawUsage[0]) {
                 Map<String, Object> m = chunk(id[0], created, model[0], null, null, usage(usage[0]));
                 m.put("choices", List.of());
                 t.add(event(m));
@@ -412,10 +427,15 @@ public class OpenAiController {
         boolean base64 = "base64".equals(body.get("encoding_format"));
         var res = gateway.embedWithMeta(new LlmEmbeddingRequest(null, model, inputs, null, null,
                 body.get("dimensions") instanceof Number d ? d.intValue() : null,
-                body.get("user") instanceof String u ? u : null));
+                body.get("user") instanceof String u ? u : null, new LinkedHashMap<>(body)));
         var cost = gateway.costOfServed(res.servedBy(), res.value().getUsage());
         if (cost != null) {
             gateway.recordSpendOfServed(res.servedBy(), cost.total());
+        }
+        if (res.value().getWireBody() != null) {
+            // a wire deployment answered: its body as is (base64 vectors, extra fields)
+            return withRateLimit(ResponseEntity.ok(), gateway, res.servedBy()).contentType(MediaType.APPLICATION_JSON)
+                    .body(res.value().getWireBody());
         }
         List<Map<String, Object>> data = new ArrayList<>();
         List<float[]> vs = res.value().getEmbeddings();
@@ -650,11 +670,14 @@ public class OpenAiController {
                 body.get("n") instanceof Number n ? n.intValue() : 1,
                 body.get("size") instanceof String z ? z : null,
                 body.get("quality") instanceof String q ? q : null,
-                body.get("style") instanceof String st ? st : null, options);
+                body.get("style") instanceof String st ? st : null, options, new LinkedHashMap<>(body));
         var meta = gateway.generateImageWithMeta(req);
         LlmImageResponse r = meta.value();
         Double cost = gateway.imageCostOfServed(meta.servedBy(), r.getImages().size(), req.getSize(), req.getQuality());
         gateway.recordSpendOfServed(meta.servedBy(), cost);
+        if (r.getWireBody() != null) {
+            return withRateLimit(ResponseEntity.ok(), gateway, meta.servedBy()).contentType(MediaType.APPLICATION_JSON).body(r.getWireBody());
+        }
         List<Map<String, Object>> data = new ArrayList<>();
         for (var img : r.getImages()) {
             Map<String, Object> d = new LinkedHashMap<>();

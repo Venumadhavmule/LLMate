@@ -35,6 +35,15 @@ public class LlmChatRequest {
     private Object toolChoice;
     /** Set by the complexity router ({@code simple}, {@code medium}...); null when it did not route the call. */
     private String complexityTier;
+    /**
+     * The caller's own JSON body when the request came from {@code /v1/chat/completions}; a wire deployment forwards it
+     * (with the rewrites of the plan) instead of mapping the request. Null for native requests. Not part of the cache key.
+     */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private Map<String, Object> wireBody;
+    /** {@code String.valueOf(messages)} when {@link #wireBody} was attached: detects messages changed by a filter. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String wireMessagesSnapshot;
 
     public LlmChatRequest(String provider, String model, List<LlmMessage> messages, Double temperature,
                           Integer maxTokens, Map<String, Object> providerOptions, String tenantId) {
@@ -66,6 +75,8 @@ public class LlmChatRequest {
         copy.setTools(this.tools);
         copy.setToolChoice(this.toolChoice);
         copy.setComplexityTier(this.complexityTier);
+        copy.setWireBody(this.wireBody);
+        copy.setWireMessagesSnapshot(this.wireMessagesSnapshot);
         return copy;
     }
 
@@ -201,7 +212,7 @@ public class LlmChatRequest {
             }
             return new LlmChatRequest(provider, model, new ArrayList<>(messages),
                     temperature, maxTokens, Map.copyOf(providerOptions), tenantId, topP,
-                    stop == null ? null : List.copyOf(stop), seed, user, responseFormat, responseSchema, reasoningEffort, tools, toolChoice, null);
+                    stop == null ? null : List.copyOf(stop), seed, user, responseFormat, responseSchema, reasoningEffort, tools, toolChoice, null, null, null);
         }
     }
 }

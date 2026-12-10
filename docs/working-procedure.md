@@ -82,6 +82,7 @@ The Router (`LlmRouter`) takes the user-requested `model` string and evaluates i
 Once the target provider is identified (e.g., `openai`), the Gateway retrieves the specific implementation from the `ProviderRegistry`. 
 - **Dedicated Starters:** OpenAI, Anthropic, Mistral, and Ollama use official Spring AI Boot Starters.
 - **OpenAI-Compatible Adapters:** 12 providers (like DeepSeek, Groq, Perplexity) extend `OpenAiCompatibleProviderAdapter`, reusing OpenAI's interaction schema but directing API calls to custom base URLs and utilizing custom headers/API keys.
+- **OpenAI Wire Adapter (`openai-passthrough`):** `OpenAiWireAdapter` talks plain HTTP to an OpenAI-compatible upstream without Spring AI. On `/v1/chat/completions` the caller's body (`wireBody`) is forwarded with `model` rewritten and `x_llmate` removed, and the upstream response body, SSE frames and error body (`LlmException.upstreamBody`, returned by `OpenAiExceptionHandler`) go back unchanged. Retries, cooldowns and fallbacks use the parsed form as for any adapter; a fallback to a non-wire deployment returns the adapted shape.
 
 ### 5. Exception Handling (`GlobalExceptionHandler`)
 Any exception thrown (e.g., `LlmRateLimitException`, `LlmAuthException`) bubbles up to the `@ControllerAdvice` (`GlobalExceptionHandler`). This layer maps the internal `LlmException` variants into standard HTTP responses (401, 429, 502) and normalizes them into `ErrorDto` format.

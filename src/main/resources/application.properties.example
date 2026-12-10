@@ -345,3 +345,24 @@ management.tracing.sampling.probability=1.0
 #llmate.routing.auto-routers.smart.routes[0].utterances[0]=write a function that parses a csv file
 #llmate.routing.auto-routers.smart.routes[0].utterances[1]=debug this stack trace
 #llmate.routing.auto-routers.smart.routes[0].threshold=0.5
+
+# OpenAI wire passthrough (provider type openai-passthrough): the caller's /v1/chat/completions body goes to the upstream as is
+# (unknown fields, logprobs...), only model and x_llmate are rewritten; the upstream body, stream frames and error body come back unchanged.
+# If the group falls back to a deployment of another type, the answer has the adapted shape.
+#llmate.model-list[0].name=gpt-4o
+#llmate.model-list[0].provider=openai-passthrough
+#llmate.model-list[0].model=gpt-4o
+#llmate.model-list[0].api-key=${OPENAI_API_KEY}
+#llmate.model-list[0].base-url=https://api.openai.com/v1
+# Endpoints without their own handler (files, batches, images/edits, vector stores...) are forwarded verbatim to an openai-passthrough
+# deployment of the model group named by the x-llmate-model header, the body's "model", or this default (needed for model-less calls like GET /v1/files).
+#llmate.openai-passthrough.default-model=gpt-4o
+
+# Azure OpenAI on the wire (provider type azure-openai-passthrough): /openai/deployments/{model}/... with api-version, api-key or Entra
+# (azure-ad-token / azure-ad.*); files, batches... go to /openai/{path}?api-version=. Same raw behaviour as openai-passthrough.
+#llmate.model-list[1].name=gpt-4o
+#llmate.model-list[1].provider=azure-openai-passthrough
+#llmate.model-list[1].model=my-gpt4o-deployment
+#llmate.model-list[1].base-url=https://my-resource.openai.azure.com
+#llmate.model-list[1].api-key=${AZURE_OPENAI_API_KEY}
+#llmate.model-list[1].api-version=2024-10-21

@@ -1029,7 +1029,8 @@ public class LlmGateway {
                 r = router.resolve(request.getProvider(), null);
             }
             return r.adapter().embed(new LlmEmbeddingRequest(r.resolvedProvider(), r.resolvedModel(),
-                    request.getInputs(), request.getTenantId(), request.getSessionId(), request.getDimensions(), request.getUser()));
+                    request.getInputs(), request.getTenantId(), request.getSessionId(), request.getDimensions(), request.getUser(),
+                    request.getWireBody()));
         }));
     }
 
@@ -1107,7 +1108,7 @@ public class LlmGateway {
         return nonChat.callOpMeta(LlmCapability.IMAGE_GENERATION, request.getProvider(), request.getModel(), numRetries, timeout, tags, r -> {
             LlmImageRequest routed = new LlmImageRequest(r.resolvedProvider(), request.getPrompt(),
                     modelOr(r, request.getModel()), request.getN(), request.getSize(), request.getQuality(),
-                    request.getStyle(), request.getOptions());
+                    request.getStyle(), request.getOptions(), request.getWireBody());
             return r.adapter().generateImage(routed);
         });
     }
@@ -1187,6 +1188,27 @@ public class LlmGateway {
                             request.getPrompt(), request.getResponseFormat(), request.getTemperature());
                     return r.adapter().transcribe(routed);
                 });
+    }
+
+    /**
+     * Forwards an OpenAI endpoint as is to an {@code openai-passthrough} deployment of the model group (non-wire siblings are
+     * skipped): the non-chat call loop, so cooldowns, retries and fallbacks to other wire deployments apply. Not cached.
+     */
+    public OpResult<LlmPassthroughResponse> passthroughWithMeta(String model, LlmPassthroughRequest request, Set<String> tags) {
+        return passthroughWithMeta(model, request, tags, null);
+    }
+
+    /** As above; {@code pinnedDeployment} (id of the deployment that created an object) is called alone, without fallback. */
+    public OpResult<LlmPassthroughResponse> passthroughWithMeta(String model, LlmPassthroughRequest request, Set<String> tags,
+            String pinnedDeployment) {
+        if (pinnedDeployment != null) {
+            String own = router.deployments().deploymentOfServedBy(pinnedDeployment)
+                    .map(com.llmate.routing.Deployment::model).orElse(null);
+            return nonChat.callOpMeta(LlmCapability.PASSTHROUGH, pinnedDeployment, null, null, null, tags,
+                    r -> r.adapter().passthrough(request.forModel(own)));
+        }
+        return nonChat.callOpMeta(LlmCapability.PASSTHROUGH, null, model, null, null, tags,
+                r -> r.adapter().passthrough(request.forModel(r.resolvedModel())));
     }
 
     /** Translate audio to English text: the non-chat call loop, like transcription (retries, fallbacks, cooldowns). Not cached. */
@@ -1303,7 +1325,12 @@ public class LlmGateway {
             long durationMs) {
         LlmChatResponse current = response;
         for (LlmRequestFilter filter : filters) {
+            String before = current == null ? null : String.valueOf(current.getChoices());
             current = filter.postProcess(request, current, durationMs);
+            if (current != null && current.getWireBody() != null && !String.valueOf(current.getChoices()).equals(before)) {
+                // a post-processor rewrote the answer: the upstream body is stale, the adapted shape is built instead
+                current.setWireBody(null);
+            }
         }
         return current;
     }

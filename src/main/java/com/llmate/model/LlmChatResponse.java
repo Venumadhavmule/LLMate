@@ -46,6 +46,16 @@ public class LlmChatResponse {
     private Double savings;
     /** Semantic cache hit only: cosine similarity of the prompt to the cached one (LiteLLM {@code semantic-similarity}); null otherwise. */
     private Double semanticSimilarity;
+    /** The upstream {@code chat.completion} body as received, set by a wire deployment for a request carrying a wire body; null otherwise. */
+    private java.util.Map<String, Object> wireBody;
+
+    public LlmChatResponse(String id, String provider, String model, List<LlmChoice> choices, LlmUsage usage,
+            Instant createdAt, String servedBy, int fallbackDepth, int retries, List<String> attempted, Double cost,
+            String modelGroup, Long durationMs, boolean cacheHit, String cacheKey,
+            List<java.util.Map<String, String>> candidates, String strategy, Double savings, Double semanticSimilarity) {
+        this(id, provider, model, choices, usage, createdAt, servedBy, fallbackDepth, retries, attempted, cost,
+                modelGroup, durationMs, cacheHit, cacheKey, candidates, strategy, savings, semanticSimilarity, null);
+    }
 
     public LlmChatResponse(String id, String provider, String model, List<LlmChoice> choices, LlmUsage usage,
             Instant createdAt, String servedBy, int fallbackDepth, int retries, List<String> attempted, Double cost,
@@ -71,7 +81,7 @@ public class LlmChatResponse {
     /** Shallow copy (choices / usage shared: treated as immutable once built). */
     public LlmChatResponse copy() {
         return new LlmChatResponse(id, provider, model, choices, usage, createdAt, servedBy, fallbackDepth, retries,
-                attempted, cost, modelGroup, durationMs, cacheHit, cacheKey, candidates, strategy, savings, semanticSimilarity);
+                attempted, cost, modelGroup, durationMs, cacheHit, cacheKey, candidates, strategy, savings, semanticSimilarity, wireBody);
     }
 
     public String firstContent() {

@@ -92,6 +92,12 @@ public interface LlmProviderAdapter {
      * Translate audio to English text (LiteLLM {@code audio_translation}, OpenAI {@code /audio/translations}).
      * Only the response formats and the prompt / temperature of the request apply; the language is not an input.
      */
+    default com.llmate.model.LlmPassthroughResponse passthrough(com.llmate.model.LlmPassthroughRequest request) {
+        throw new UnsupportedOperationException(
+                "Provider '" + providerId() + "' does not forward raw OpenAI endpoints (needs an openai-passthrough deployment).");
+    }
+
+    /** Audio translation, see below. */
     default LlmTranscriptionResponse translate(LlmTranscriptionRequest request) {
         throw new UnsupportedOperationException(
                 "Provider '" + providerId() + "' does not support audio translation. " +

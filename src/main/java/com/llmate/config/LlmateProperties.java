@@ -46,6 +46,7 @@ public class LlmateProperties {
     private final TestingConfig testing = new TestingConfig();
     private final CacheConfig cache = new CacheConfig();
     private final StoreConfig store = new StoreConfig();
+    private final OpenAiPassthroughConfig openaiPassthrough = new OpenAiPassthroughConfig();
     private List<ModelEntry> modelList = new ArrayList<>();
     /** Shared credential blocks ({@code llmate.credentials.<name>.api-key / base-url}) a model-list entry names with {@code credential-name}. */
     private Map<String, Credential> credentials = new HashMap<>();
@@ -317,6 +318,18 @@ public class LlmateProperties {
 
     public CacheConfig getCache() {
         return cache;
+    }
+
+    public OpenAiPassthroughConfig getOpenaiPassthrough() {
+        return openaiPassthrough;
+    }
+
+    /** Catch-all {@code /v1/**} forwarding to {@code openai-passthrough} deployments ({@code llmate.openai-passthrough.*}). */
+    public static class OpenAiPassthroughConfig {
+        /** Model group used by endpoints without a {@code model} (files, batches, vector stores) when the caller sends no {@code x-llmate-model}. LiteLLM: files / batches {@code custom_llm_provider} default. */
+        private String defaultModel;
+        public String getDefaultModel() { return defaultModel; }
+        public void setDefaultModel(String v) { this.defaultModel = v; }
     }
 
     public StoreConfig getStore() {

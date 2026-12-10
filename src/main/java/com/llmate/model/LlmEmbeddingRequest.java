@@ -23,6 +23,13 @@ public class LlmEmbeddingRequest {
     private Integer dimensions;
     /** OpenAI {@code user}: end-user identifier forwarded to the provider. */
     private String user;
+    /** The caller's request body as received on {@code /v1/embeddings}: an {@code openai-passthrough} deployment forwards it as is (model replaced). Null otherwise. */
+    private java.util.Map<String, Object> wireBody;
+
+    public LlmEmbeddingRequest(String provider, String model, List<String> inputs, String tenantId, String sessionId,
+            Integer dimensions, String user) {
+        this(provider, model, inputs, tenantId, sessionId, dimensions, user, null);
+    }
 
     public LlmEmbeddingRequest(String provider, String model, List<String> inputs, String tenantId, String sessionId) {
         this(provider, model, inputs, tenantId, sessionId, null, null);

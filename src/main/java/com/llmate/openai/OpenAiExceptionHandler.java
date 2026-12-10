@@ -12,7 +12,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import java.util.Map;
 
 /** OpenAI-shaped errors, scoped to {@link OpenAiController} (the native API keeps {@code ErrorDto}). */
-@RestControllerAdvice(assignableTypes = {OpenAiController.class, OpenAiResponsesController.class, OpenAiConversationsController.class, OpenAiCompletionsController.class})
+@RestControllerAdvice(assignableTypes = {OpenAiController.class, OpenAiPassthroughController.class, OpenAiResponsesController.class, OpenAiConversationsController.class, OpenAiCompletionsController.class})
 public class OpenAiExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(OpenAiExceptionHandler.class);
@@ -34,7 +34,7 @@ public class OpenAiExceptionHandler {
     }
 
     @ExceptionHandler(LlmException.class)
-    public ResponseEntity<Map<String, Object>> llm(LlmException ex) {
+    public ResponseEntity<?> llm(LlmException ex) {
         LlmErrorCode c = ex.getErrorCode();
         if (c.getStatus() >= 500) {
             log.error("LLM error [{}]: {}", c.getCode(), ex.getMessage(), ex);
@@ -43,6 +43,13 @@ public class OpenAiExceptionHandler {
         if (ex.retryAfter() != null) {
             retry = String.valueOf(Math.max(1, (ex.retryAfter().toMillis() + 999) / 1000));
         }
+        if (isOpenAiErrorBody(ex.upstreamBody()) && ex.upstreamStatus() >= 400) {
+            var b = ResponseEntity.status(ex.upstreamStatus()).contentType(MediaType.APPLICATION_JSON);
+            if (retry != null) {
+                b.header("Retry-After", retry);
+            }
+            return b.body(ex.upstreamBody());
+        }
         return json(c.getStatus(), OpenAiErrors.body(ex.getMessage(), OpenAiErrors.typeOf(c), null, OpenAiErrors.codeOf(c)), retry);
     }
 
@@ -50,6 +57,18 @@ public class OpenAiExceptionHandler {
     public ResponseEntity<Map<String, Object>> generic(Exception ex) {
         log.error("Unexpected error: {}", ex.getMessage(), ex);
         return json(500, OpenAiErrors.body(ex.getMessage() != null ? ex.getMessage() : "internal error", "server_error", null, null), null);
+    }
+
+    /** True when the upstream body is a JSON object with an {@code error} member (already OpenAI-shaped). */
+    private static boolean isOpenAiErrorBody(String body) {
+        if (body == null || body.isBlank()) {
+            return false;
+        }
+        try {
+            return new com.fasterxml.jackson.databind.ObjectMapper().readValue(body, Map.class).get("error") != null;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private static ResponseEntity<Map<String, Object>> json(int status, Map<String, Object> body, String retryAfter) {

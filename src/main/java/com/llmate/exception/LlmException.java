@@ -60,6 +60,18 @@ public class LlmException extends RuntimeException {
         return this;
     }
 
+    private String upstreamBody;
+
+    /** Raw error body returned by an OpenAI-wire upstream, or {@code null}; returned as is on the final failure. */
+    public String upstreamBody() {
+        return upstreamBody;
+    }
+
+    public LlmException withUpstreamBody(String body) {
+        this.upstreamBody = body;
+        return this;
+    }
+
     /** HTTP status reported by the provider, or -1 when unknown. */
     public int upstreamStatus() {
         return -1;

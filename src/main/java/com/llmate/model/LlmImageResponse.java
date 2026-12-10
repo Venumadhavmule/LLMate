@@ -17,6 +17,12 @@ public class LlmImageResponse {
   private String model;
   private List<GeneratedImage> images;
   private Instant createdAt;
+  /** The upstream body of a raw call (with {@code usage}), returned to the caller as is; null for adapted answers. */
+  private java.util.Map<String, Object> wireBody;
+
+  public LlmImageResponse(String provider, String model, List<GeneratedImage> images, Instant createdAt) {
+    this(provider, model, images, createdAt, null);
+  }
 
   @Data
   @Builder
