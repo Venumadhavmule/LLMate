@@ -20,8 +20,13 @@ public final class CacheKeys {
 
     /** Key of one embedding input (per-element cache). */
     public static String embeddingKey(String provider, String model, String input, String namespace) {
+        return embeddingKey(provider, model, input, namespace, null);
+    }
+
+    /** As above; {@code dimensions} changes the vector, so it is part of the key when set. */
+    public static String embeddingKey(String provider, String model, String input, String namespace, Integer dimensions) {
         return sha256("emb\nns=" + (namespace == null ? "" : namespace) + "\nprovider=" + provider + "\nmodel=" + model
-                + "\ninput=" + input);
+                + (dimensions == null ? "" : "\ndimensions=" + dimensions) + "\ninput=" + input);
     }
 
     /** Key of one moderation call. */

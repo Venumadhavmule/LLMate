@@ -157,13 +157,17 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
         .map(chunk -> {
           String delta = "";
           boolean done = false;
+ String finish = null;
           if (chunk.getResult() != null && chunk.getResult().getOutput() != null) {
             delta = chunk.getResult().getOutput().getText();
             if (delta == null)
               delta = "";
             if (chunk.getResult().getMetadata() != null) {
               String reason = chunk.getResult().getMetadata().getFinishReason();
-              done = "stop".equalsIgnoreCase(reason) || "tool_calls".equalsIgnoreCase(reason) || "tool_use".equalsIgnoreCase(reason);
+              done = "stop".equalsIgnoreCase(reason) || "tool_calls".equalsIgnoreCase(reason) || "tool_use".equalsIgnoreCase(reason) || "length".equalsIgnoreCase(reason);
+              if (done) {
+                  finish = reason.toLowerCase(java.util.Locale.ROOT);
+              }
             }
           }
           return LlmStreamChunk.builder()
@@ -172,6 +176,7 @@ public class MistralProviderAdapter implements LlmProviderAdapter {
                   .model(request.getModel())
                   .deltaContent(delta)
                   .finished(done)
+ .finishReason(finish)
                   .usage(com.llmate.provider.StreamUsage.of(chunk))
                   .toolCalls(chunk.getResult() == null ? null
                           : com.llmate.provider.OpenAiChatSupport.toolCalls(chunk.getResult().getOutput()))

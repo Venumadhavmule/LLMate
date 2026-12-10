@@ -19,6 +19,14 @@ public class LlmEmbeddingRequest {
     private String tenantId;
     /** Optional session id: pins the session to one deployment of the group, as for chat (LiteLLM deployment affinity). */
     private String sessionId;
+    /** OpenAI {@code dimensions}: size of the returned vectors (text-embedding-3 and later); null = model default. */
+    private Integer dimensions;
+    /** OpenAI {@code user}: end-user identifier forwarded to the provider. */
+    private String user;
+
+    public LlmEmbeddingRequest(String provider, String model, List<String> inputs, String tenantId, String sessionId) {
+        this(provider, model, inputs, tenantId, sessionId, null, null);
+    }
 
     public LlmEmbeddingRequest(String provider, String model, List<String> inputs, String tenantId) {
         this(provider, model, inputs, tenantId, null);

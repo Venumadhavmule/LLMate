@@ -133,10 +133,7 @@ public class GenericOpenAiCompatibleAdapter extends OpenAiCompatibleProviderAdap
       return super.generateImage(request);
     }
     try {
-      var options = org.springframework.ai.openai.OpenAiImageOptions.builder()
-          .model(request.getModel() != null ? request.getModel() : deploymentModel)
-          .n(request.getN() != null ? request.getN() : 1)
-          .width(1024).height(1024).build();
+      var options = com.llmate.provider.openai.OpenAiProviderAdapter.imageOptions(request, deploymentModel);
       var response = imageModel.call(new org.springframework.ai.image.ImagePrompt(request.getPrompt(), options));
       java.util.List<com.llmate.model.LlmImageResponse.GeneratedImage> images = response.getResults().stream()
           .map(gen -> new com.llmate.model.LlmImageResponse.GeneratedImage(gen.getOutput().getUrl(),

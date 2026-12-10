@@ -2,6 +2,7 @@ package com.llmate.openai;
 
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.llmate.routing.ContextWindowCheck;
 import com.llmate.config.LlmateProperties;
 import com.llmate.dto.ChatMessageDto;
 import com.llmate.exception.LlmErrorCode;
@@ -170,7 +171,8 @@ public class OpenAiController {
                 usage[0] = c.getUsage();
             }
             if (!delta.isEmpty() || c.isFinished()) {
-                String finish = c.isFinished() ? (sawTools[0] ? "tool_calls" : "stop") : null;
+                String finish = c.isFinished()
+                        ? (sawTools[0] ? "tool_calls" : finishReason(c.getFinishReason(), false)) : null;
                 out.add(chunk(id[0], created, model[0], delta, finish, null));
             }
             return Flux.fromIterable(out).map(OpenAiController::event);
@@ -231,7 +233,7 @@ public class OpenAiController {
                 boolean calls = c.getMessage() != null && c.getMessage().hasToolCalls();
                 String content = c.getMessage() == null ? null : c.getMessage().getContent();
                 msg.put("content", calls && (content == null || content.isEmpty()) ? null : content);
-                msg.put("refusal", null);
+                msg.put("refusal", c.getMessage() == null ? null : c.getMessage().getRefusal());
                 if (calls) {
                     msg.put("tool_calls", ChatMessageDto.from(c.getMessage()).getToolCalls());
                 }
@@ -304,8 +306,8 @@ public class OpenAiController {
     static LlmChatRequest toChatRequest(Map<String, Object> body, Map<String, String> headers) {
         Map<String, Object> b = legacyFunctions(body);
         Object nObj = b.get("n");
-        if (nObj instanceof Number n && n.intValue() > 1) {
-            throw new OpenAiBadRequest("n > 1 is not supported", "n", "unsupported_parameter");
+        if (nObj instanceof Number n && n.intValue() > 1 && Boolean.TRUE.equals(b.get("stream"))) {
+            throw new OpenAiBadRequest("n > 1 is not supported with stream", "n", "unsupported_parameter");
         }
         if (!(b.get("messages") instanceof List<?> raw) || raw.isEmpty()) {
             throw new OpenAiBadRequest("'messages' is a required property", "messages", "missing_required_parameter");
@@ -324,6 +326,9 @@ public class OpenAiController {
         Map<String, Object> opts = new LinkedHashMap<>();
         if (b.get("x_llmate") instanceof Map<?, ?> x) {
             x.forEach((k, v) -> opts.put(String.valueOf(k), v));
+        }
+        if (nObj instanceof Number n && n.intValue() > 1) {
+            opts.put("n", n.intValue());
         }
         for (String k : PASSTHROUGH) {
             if (b.get(k) != null) {
@@ -392,13 +397,22 @@ public class OpenAiController {
             inputs.add(s);
         } else if (in instanceof List<?> l && !l.isEmpty() && l.stream().allMatch(o -> o instanceof String)) {
             l.forEach(o -> inputs.add((String) o));
+        } else if (in instanceof List<?> l && !l.isEmpty() && l.stream().allMatch(OpenAiController::isTokenId)) {
+            inputs.add(ContextWindowCheck.decodeTokens(l.stream().map(o -> ((Number) o).intValue()).toList(), model));
+        } else if (in instanceof List<?> l && !l.isEmpty() && l.stream().allMatch(o -> o instanceof List<?> t && !t.isEmpty()
+                && t.stream().allMatch(OpenAiController::isTokenId))) {
+            for (Object o : l) {
+                inputs.add(ContextWindowCheck.decodeTokens(((List<?>) o).stream().map(x -> ((Number) x).intValue()).toList(), model));
+            }
         } else if (in == null) {
             throw new OpenAiBadRequest("'input' is a required property", "input", "missing_required_parameter");
         } else {
-            throw new OpenAiBadRequest("'input' must be a string or an array of strings (token arrays are not supported)", "input", null);
+            throw new OpenAiBadRequest("'input' must be a string, an array of strings, an array of tokens or an array of token arrays", "input", null);
         }
         boolean base64 = "base64".equals(body.get("encoding_format"));
-        var res = gateway.embedWithMeta(new LlmEmbeddingRequest(null, model, inputs, null, null));
+        var res = gateway.embedWithMeta(new LlmEmbeddingRequest(null, model, inputs, null, null,
+                body.get("dimensions") instanceof Number d ? d.intValue() : null,
+                body.get("user") instanceof String u ? u : null));
         var cost = gateway.costOfServed(res.servedBy(), res.value().getUsage());
         if (cost != null) {
             gateway.recordSpendOfServed(res.servedBy(), cost.total());
@@ -420,6 +434,10 @@ public class OpenAiController {
         out.put("usage", Map.of("prompt_tokens", u == null ? 0 : u.getPromptTokens(),
                 "total_tokens", u == null ? 0 : u.getTotalTokens()));
         return withRateLimit(ResponseEntity.ok(), gateway, res.servedBy()).contentType(MediaType.APPLICATION_JSON).body(out);
+    }
+
+    private static boolean isTokenId(Object o) {
+        return (o instanceof Integer || o instanceof Long) && ((Number) o).longValue() >= 0;
     }
 
     private static List<Float> toList(float[] v) {
@@ -474,6 +492,12 @@ public class OpenAiController {
             m.put("flagged", r.isFlagged());
             m.put("categories", r.getCategories() == null ? Map.of() : r.getCategories());
             m.put("category_scores", r.getScores() == null ? Map.of() : r.getScores());
+            if (r.getCategories() != null && !r.getCategories().isEmpty() && String.valueOf(r.getModel()).contains("omni")) {
+                // omni models report which input types each category looked at; text-only input here
+                Map<String, Object> applied = new LinkedHashMap<>();
+                r.getCategories().keySet().forEach(k -> applied.put(k, List.of("text")));
+                m.put("category_applied_input_types", applied);
+            }
             results.add(m);
         }
         Map<String, Object> out = new LinkedHashMap<>();
@@ -481,6 +505,42 @@ public class OpenAiController {
         out.put("model", servedModel);
         out.put("results", results);
         return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(out);
+    }
+
+    // ── audio speech ─────────────────────────────────────────────────
+
+    @PostMapping("/audio/speech")
+    public ResponseEntity<byte[]> audioSpeech(@RequestBody Map<String, Object> body) {
+        if (!(body.get("input") instanceof String input) || input.isBlank()) {
+            throw new OpenAiBadRequest("'input' is a required property", "input", "missing_required_parameter");
+        }
+        if (!(body.get("model") instanceof String model) || model.isBlank()) {
+            throw new OpenAiBadRequest("'model' is a required property", "model", "missing_required_parameter");
+        }
+        Object v = body.get("voice");
+        String voice = v instanceof String s ? s : v instanceof Map<?, ?> m && m.get("id") != null ? m.get("id").toString() : null;
+        if (voice == null || voice.isBlank()) {
+            throw new OpenAiBadRequest("'voice' is a required property", "voice", "missing_required_parameter");
+        }
+        String format = body.get("response_format") instanceof String f ? f : "mp3";
+        if (!Set.of("mp3", "opus", "aac", "flac", "wav", "pcm").contains(format)) {
+            throw new OpenAiBadRequest("unsupported response_format '" + format + "'", "response_format", "invalid_value");
+        }
+        float speed = body.get("speed") instanceof Number n ? n.floatValue() : 1.0f;
+        var meta = gateway.textToSpeechWithMeta(new LlmTtsRequest(null, model, input, voice, speed, format,
+                body.get("instructions") instanceof String ins && !ins.isBlank() ? ins : null), null, null, null);
+        LlmTtsResponse r = meta.value();
+        Double cost = gateway.characterCostOfServed(meta.servedBy(), input.length());
+        gateway.recordSpendOfServed(meta.servedBy(), cost);
+        String mt = switch (r.getFormat() == null ? format : r.getFormat()) {
+            case "wav" -> "audio/wav";
+            case "opus" -> "audio/opus";
+            case "aac" -> "audio/aac";
+            case "flac" -> "audio/flac";
+            case "pcm" -> "audio/pcm";
+            default -> "audio/mpeg";
+        };
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType(mt)).body(r.getAudio());
     }
 
     // ── images ───────────────────────────────────────────────────────
@@ -544,8 +604,18 @@ public class OpenAiController {
         m.put("id", id);
         m.put("object", "model");
         m.put("created", startedAt);
-        m.put("owned_by", "llmate");
+        m.put("owned_by", ownedBy(id));
         return m;
+    }
+
+    /**
+     * LiteLLM reports the provider of the model as {@code owned_by}: the provider type of the group's first deployment.
+     * Aliases and unknown names keep {@code llmate}.
+     */
+    private String ownedBy(String id) {
+        var reg = gateway.router().deployments();
+        List<com.llmate.routing.Deployment> ds = reg.groups().contains(id) ? reg.deployments(id) : List.of();
+        return ds.isEmpty() ? "llmate" : ds.get(0).providerType();
     }
 
     @GetMapping("/models")

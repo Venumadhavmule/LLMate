@@ -41,6 +41,18 @@ public final class ContextWindowCheck {
     /** OpenAI "low detail" cost of an image part, the least a vision prompt can cost. */
     private static final int IMAGE_TOKENS = 85;
 
+    /**
+     * Text of a token-id array as sent in OpenAI's embeddings {@code input}: decoded with the BPE vocabulary of
+     * {@code model} (provider prefix ignored), cl100k for models jtokkit does not know (what OpenAI embeddings use).
+     */
+    public static String decodeTokens(java.util.List<Integer> ids, String model) {
+        String m = model == null ? "" : model.substring(model.lastIndexOf('/') + 1);
+        var enc = ENCODINGS.getEncodingForModel(m).orElseGet(() -> ENCODINGS.getEncoding(com.knuddels.jtokkit.api.EncodingType.CL100K_BASE));
+        var list = new com.knuddels.jtokkit.api.IntArrayList(ids.size());
+        ids.forEach(list::add);
+        return enc.decode(list);
+    }
+
     /** True for model names of the OpenAI family, whose BPE vocabularies jtokkit knows. */
     static boolean openAiFamily(String model) {
         if (model == null) {

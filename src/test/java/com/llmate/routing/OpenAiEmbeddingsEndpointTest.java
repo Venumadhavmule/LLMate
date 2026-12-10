@@ -31,7 +31,9 @@ class OpenAiEmbeddingsEndpointTest {
             return LlmImageResponse.builder().provider("a").model(r.getModel()).createdAt(java.time.Instant.ofEpochSecond(1700000000L))
                     .images(List.of(new LlmImageResponse.GeneratedImage("http://x/i.png", null, "rev"))).build();
         }
+        static volatile LlmEmbeddingRequest last;
         @Override public LlmEmbeddingResponse embed(LlmEmbeddingRequest r) {
+            last = r;
             return LlmEmbeddingResponse.builder().provider("a").model(r.getModel())
                     .embeddings(r.getInputs().stream().map(s -> new float[] {1f, 2f}).toList())
                     .usage(LlmUsage.of(4, 0)).build();
@@ -63,13 +65,35 @@ class OpenAiEmbeddingsEndpointTest {
     }
 
     @Test
+    void dimensionsAndUserReachTheAdapter() throws Exception {
+        mvc().perform(post("/v1/embeddings").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"model\":\"a/emb\",\"input\":\"x\",\"dimensions\":256,\"user\":\"u1\"}"))
+                .andExpect(status().isOk());
+        org.assertj.core.api.Assertions.assertThat(EmbAdapter.last.getDimensions()).isEqualTo(256);
+        org.assertj.core.api.Assertions.assertThat(EmbAdapter.last.getUser()).isEqualTo("u1");
+    }
+
+    @Test
+    void tokenArraysAreDecodedToText() throws Exception {
+        // cl100k: 9906 = "Hello", 1917 = " world"
+        mvc().perform(post("/v1/embeddings").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"model\":\"a/emb\",\"input\":[[9906,1917],[9906]]}"))
+                .andExpect(status().isOk());
+        org.assertj.core.api.Assertions.assertThat(EmbAdapter.last.getInputs()).containsExactly("Hello world", "Hello");
+        mvc().perform(post("/v1/embeddings").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"model\":\"a/emb\",\"input\":[9906,1917]}"))
+                .andExpect(status().isOk());
+        org.assertj.core.api.Assertions.assertThat(EmbAdapter.last.getInputs()).containsExactly("Hello world");
+    }
+
+    @Test
     void base64AndBadInput() throws Exception {
         mvc().perform(post("/v1/embeddings").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"model\":\"a/emb\",\"input\":\"x\",\"encoding_format\":\"base64\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[0].embedding").value("AACAPwAAAEA="));
         mvc().perform(post("/v1/embeddings").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"model\":\"a/emb\",\"input\":[[1,2]]}"))
+                        .content("{\"model\":\"a/emb\",\"input\":[[]]}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error.param").value("input"));
     }
@@ -82,7 +106,12 @@ class OpenAiEmbeddingsEndpointTest {
                 .andExpect(jsonPath("$.id").value(org.hamcrest.Matchers.startsWith("modr-")))
                 .andExpect(jsonPath("$.results[0].flagged").value(false))
                 .andExpect(jsonPath("$.results[1].flagged").value(true))
-                .andExpect(jsonPath("$.results[1].category_scores.hate").value(0.9));
+                .andExpect(jsonPath("$.results[1].category_scores.hate").value(0.9))
+                .andExpect(jsonPath("$.results[1].category_applied_input_types").doesNotExist());
+        mvc().perform(post("/v1/moderations").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"model\":\"a/omni-moderation-latest\",\"input\":\"bad text\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.results[0].category_applied_input_types.hate[0]").value("text"));
         mvc().perform(post("/v1/images/generations").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"model\":\"a/img\",\"prompt\":\"a cat\",\"n\":1}"))
                 .andExpect(status().isOk())

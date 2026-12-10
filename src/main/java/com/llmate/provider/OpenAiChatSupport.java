@@ -88,6 +88,51 @@ public final class OpenAiChatSupport {
         }
     }
 
+    /** {@code providerOptions.n} > 1: asks the provider for several choices (OpenAI {@code n}). */
+    public static void applyN(OpenAiChatOptions.Builder opts, LlmChatRequest req) {
+        if (req.getProviderOptions() != null && req.getProviderOptions().get("n") instanceof Number n && n.intValue() > 1) {
+            opts.n(n.intValue());
+        }
+    }
+
+    /** The OpenAI sampling / behaviour fields the {@code /v1} controller forwards in {@code providerOptions}. */
+    @SuppressWarnings("unchecked")
+    public static void applyPassthrough(OpenAiChatOptions.Builder opts, LlmChatRequest req) {
+        java.util.Map<String, Object> o = req.getProviderOptions();
+        if (o == null) {
+            return;
+        }
+        if (o.get("frequency_penalty") instanceof Number v) opts.frequencyPenalty(v.doubleValue());
+        if (o.get("presence_penalty") instanceof Number v) opts.presencePenalty(v.doubleValue());
+        if (o.get("logit_bias") instanceof java.util.Map<?, ?> m) {
+            java.util.Map<String, Integer> bias = new java.util.LinkedHashMap<>();
+            m.forEach((k, v) -> { if (v instanceof Number x) bias.put(String.valueOf(k), x.intValue()); });
+            opts.logitBias(bias);
+        }
+        if (o.get("logprobs") instanceof Boolean v) opts.logprobs(v);
+        if (o.get("top_logprobs") instanceof Number v) opts.topLogprobs(v.intValue());
+        if (o.get("parallel_tool_calls") instanceof Boolean v) opts.parallelToolCalls(v);
+        if (o.get("service_tier") instanceof String v) opts.serviceTier(v);
+        if (o.get("verbosity") instanceof String v) opts.verbosity(v);
+        if (o.get("prompt_cache_key") instanceof String v) opts.promptCacheKey(v);
+    }
+
+    /** All choices of a response (one per generation, with its own tool calls and finish reason). */
+    public static List<com.llmate.model.LlmChoice> choices(org.springframework.ai.chat.model.ChatResponse spring) {
+        List<com.llmate.model.LlmChoice> out = new java.util.ArrayList<>();
+        int i = 0;
+        for (var g : spring.getResults()) {
+            String text = g.getOutput() == null || g.getOutput().getText() == null ? "" : g.getOutput().getText();
+            com.llmate.model.LlmMessage m = com.llmate.model.LlmMessage.assistant(text);
+            m.setToolCalls(toolCalls(g.getOutput()));
+            m.setRefusal(refusal(g.getOutput()));
+            String fr = g.getMetadata() == null || g.getMetadata().getFinishReason() == null ? "stop"
+                    : g.getMetadata().getFinishReason().toLowerCase(java.util.Locale.ROOT);
+            out.add(new com.llmate.model.LlmChoice(i++, m, fr));
+        }
+        return out;
+    }
+
     /** Sends the request's tool definitions and tool_choice; the model's tool calls are returned, never executed here. */
     public static void applyTools(OpenAiChatOptions.Builder opts, LlmChatRequest req) {
         List<ToolCallback> callbacks = callbacks(req);
@@ -157,12 +202,25 @@ public final class OpenAiChatSupport {
         return tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(o);
     }
 
-    /** Assistant message of a Spring AI response, with the tool calls the model asked for. */
+    /** Assistant message of a Spring AI response, with the tool calls and the refusal the model returned. */
     public static LlmMessage assistant(org.springframework.ai.chat.model.ChatResponse spring, String content) {
         LlmMessage m = LlmMessage.assistant(content);
         if (spring.getResult() != null) {
             m.setToolCalls(toolCalls(spring.getResult().getOutput()));
+            m.setRefusal(refusal(spring.getResult().getOutput()));
         }
         return m;
     }
+
+    /**
+     * The OpenAI {@code message.refusal} of an assistant message. The OpenAI SDK puts it in the message metadata (empty when
+     * the model did not refuse); null when absent.
+     */
+    public static String refusal(AssistantMessage out) {
+        if (out == null || out.getMetadata() == null) {
+            return null;
+        }
+        return out.getMetadata().get("refusal") instanceof String s && !s.isBlank() ? s : null;
+    }
+
 }

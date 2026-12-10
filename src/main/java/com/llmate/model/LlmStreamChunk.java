@@ -20,10 +20,17 @@ public class LlmStreamChunk {
     private Map<String, Object> providerOptions;
     /** Tool calls carried by this chunk (null = none). */
     private java.util.List<LlmToolCall> toolCalls;
+    /** Provider's finish reason on the final chunk ({@code stop}, {@code length}, {@code tool_calls}, ...); null = unknown. */
+    private String finishReason;
 
     public LlmStreamChunk(String id, String provider, String model, String deltaContent, boolean finished,
                           LlmUsage usage, Map<String, Object> providerOptions) {
-        this(id, provider, model, deltaContent, finished, usage, providerOptions, null);
+        this(id, provider, model, deltaContent, finished, usage, providerOptions, null, null);
+    }
+
+    public LlmStreamChunk(String id, String provider, String model, String deltaContent, boolean finished,
+                          LlmUsage usage, Map<String, Object> providerOptions, java.util.List<LlmToolCall> toolCalls) {
+        this(id, provider, model, deltaContent, finished, usage, providerOptions, toolCalls, null);
     }
 
     public static LlmStreamChunk token(String id, String provider, String model, String delta) {

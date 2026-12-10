@@ -24,18 +24,25 @@ public class LlmMessage {
     private List<String> audio;
     /** Video URLs (http, gs:// or data:) attached to a user message. */
     private List<String> video;
+    /** Assistant message only: the model's refusal text (OpenAI {@code message.refusal}); null when none. */
+    private String refusal;
+
+    public LlmMessage(MessageRole role, String content, List<LlmToolCall> toolCalls, String toolCallId, List<String> images,
+                      List<String> audio, List<String> video) {
+        this(role, content, toolCalls, toolCallId, images, audio, video, null);
+    }
 
     public LlmMessage(MessageRole role, String content, List<LlmToolCall> toolCalls, String toolCallId, List<String> images,
                       List<String> audio) {
-        this(role, content, toolCalls, toolCallId, images, audio, null);
+        this(role, content, toolCalls, toolCallId, images, audio, null, null);
     }
 
     public LlmMessage(MessageRole role, String content, List<LlmToolCall> toolCalls, String toolCallId, List<String> images) {
-        this(role, content, toolCalls, toolCallId, images, null, null);
+        this(role, content, toolCalls, toolCallId, images, null, null, null);
     }
 
     public LlmMessage(MessageRole role, String content) {
-        this(role, content, null, null, null);
+        this(role, content, null, null, null, null, null, null);
     }
 
     public boolean hasToolCalls() {

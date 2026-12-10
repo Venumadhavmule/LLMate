@@ -987,7 +987,7 @@ public class LlmGateway {
         List<Integer> missing = new ArrayList<>();
         for (int i = 0; i < inputs.size(); i++) {
             String k = com.llmate.cache.CacheKeys.embeddingKey(request.getProvider(), request.getModel(),
-                    inputs.get(i), props.getCache().getNamespace());
+                    inputs.get(i), props.getCache().getNamespace(), request.getDimensions());
             keys.add(k);
             Optional<float[]> hit = embeddingCache.get(k, null);
             out.add(hit.orElse(null));
@@ -1001,7 +1001,8 @@ public class LlmGateway {
                     LlmUsage.empty()), "cache", 0, 0, List.of());
         }
         LlmEmbeddingRequest sub = new LlmEmbeddingRequest(request.getProvider(), request.getModel(),
-                missing.stream().map(inputs::get).toList(), request.getTenantId(), request.getSessionId());
+                missing.stream().map(inputs::get).toList(), request.getTenantId(), request.getSessionId(),
+                request.getDimensions(), request.getUser());
         OpResult<LlmEmbeddingResponse> r = embedUncached(sub, numRetries, timeout, tags);
         List<float[]> got = r.value().getEmbeddings();
         for (int j = 0; j < missing.size() && j < got.size(); j++) {
@@ -1028,7 +1029,7 @@ public class LlmGateway {
                 r = router.resolve(request.getProvider(), null);
             }
             return r.adapter().embed(new LlmEmbeddingRequest(r.resolvedProvider(), r.resolvedModel(),
-                    request.getInputs(), request.getTenantId()));
+                    request.getInputs(), request.getTenantId(), request.getSessionId(), request.getDimensions(), request.getUser()));
         }));
     }
 
@@ -1047,7 +1048,8 @@ public class LlmGateway {
         for (int from = 0; from < all.size(); from += size) {
             List<String> part = all.subList(from, Math.min(all.size(), from + size));
             last = embedUncached(new LlmEmbeddingRequest(request.getProvider(), request.getModel(),
-                    new java.util.ArrayList<>(part), request.getTenantId(), request.getSessionId()), numRetries, timeout, tags);
+                    new java.util.ArrayList<>(part), request.getTenantId(), request.getSessionId(),
+                    request.getDimensions(), request.getUser()), numRetries, timeout, tags);
             vectors.addAll(last.value().getEmbeddings());
             if (last.value().getUsage() != null) {
                 prompt += last.value().getUsage().getPromptTokens();
@@ -1156,7 +1158,7 @@ public class LlmGateway {
         }
         String key = com.llmate.cache.CacheKeys.mediaKey("tts", request.getProvider(), request.getModel(),
                 props.getCache().getNamespace(), request.getInput(), request.getVoice(), request.getSpeed(),
-                request.getResponseFormat());
+                request.getResponseFormat(), request.getInstructions());
         Optional<LlmTtsResponse> hit = ttsCache.get(key, null);
         metrics.cache(hit.isPresent(), request.getModel());
         if (hit.isPresent()) {
@@ -1170,7 +1172,7 @@ public class LlmGateway {
     private OpResult<LlmTtsResponse> textToSpeechUncached(LlmTtsRequest request, Integer numRetries, Double timeout, Set<String> tags) {
         return nonChat.callOpMeta(LlmCapability.AUDIO_TTS, request.getProvider(), request.getModel(), numRetries, timeout, tags, r -> {
             LlmTtsRequest routed = new LlmTtsRequest(r.resolvedProvider(), modelOr(r, request.getModel()),
-                    request.getInput(), request.getVoice(), request.getSpeed(), request.getResponseFormat());
+                    request.getInput(), request.getVoice(), request.getSpeed(), request.getResponseFormat(), request.getInstructions());
             return r.adapter().textToSpeech(routed);
         });
     }

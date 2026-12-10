@@ -115,7 +115,8 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
   public LlmEmbeddingResponse embed(LlmEmbeddingRequest request) {
     log.debug("{} > embed model={} inputs={}", providerId(), request.getModel(), request.getInputs().size());
     try {
-      OpenAiEmbeddingOptions options = OpenAiEmbeddingOptions.builder().model(request.getModel()).build();
+      OpenAiEmbeddingOptions options = OpenAiEmbeddingOptions.builder().model(request.getModel())
+          .dimensions(request.getDimensions()).user(request.getUser()).build();
       var response = embeddingModel.call(new EmbeddingRequest(request.getInputs(), options));
       List<float[]> vectors = new ArrayList<>();
       response.getResults().forEach(r -> vectors.add(r.getOutput()));
@@ -139,13 +140,18 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
         .map(chunk -> {
           String delta = "";
           boolean done = false;
+          String finish = null;
           if (chunk.getResult() != null && chunk.getResult().getOutput() != null) {
             delta = chunk.getResult().getOutput().getText();
             if (delta == null)
               delta = "";
             if (chunk.getResult().getMetadata() != null) {
-              done = "stop".equalsIgnoreCase(chunk.getResult().getMetadata().getFinishReason())
-                      || "tool_calls".equalsIgnoreCase(chunk.getResult().getMetadata().getFinishReason());
+              String fr = chunk.getResult().getMetadata().getFinishReason();
+              done = "stop".equalsIgnoreCase(fr) || "tool_calls".equalsIgnoreCase(fr)
+                      || "length".equalsIgnoreCase(fr) || "content_filter".equalsIgnoreCase(fr);
+              if (done) {
+                finish = fr.toLowerCase(java.util.Locale.ROOT);
+              }
             }
           }
           return LlmStreamChunk.builder()
@@ -154,6 +160,7 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
                   .model(request.getModel())
                   .deltaContent(delta)
                   .finished(done)
+                  .finishReason(finish)
                             .usage(com.llmate.provider.StreamUsage.of(chunk))
                   .toolCalls(chunk.getResult() == null ? null
                           : com.llmate.provider.OpenAiChatSupport.toolCalls(chunk.getResult().getOutput()))
@@ -170,6 +177,8 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
     // ask for the usage chunk of a stream (only sent by Spring AI on streaming calls); cost and limits need it
     opts.streamUsage(!com.llmate.provider.StreamUsage.disabled(req));
     com.llmate.provider.OpenAiChatSupport.applyHeaders(opts, req);
+    com.llmate.provider.OpenAiChatSupport.applyN(opts, req);
+    com.llmate.provider.OpenAiChatSupport.applyPassthrough(opts, req);
     if (req.getTemperature() != null)
       opts.temperature((double) req.getTemperature());
     if (req.getMaxTokens() != null)
@@ -215,7 +224,8 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
       usage = com.llmate.provider.UsageDetails.apply(LlmUsage.of(p, c), u);
     }
     return new LlmChatResponse(UUID.randomUUID().toString(), providerId(), req.getModel(),
-        List.of(new LlmChoice(0, assistantMessage(spring, content), finishReason)),
+        spring.getResults().size() > 1 ? com.llmate.provider.OpenAiChatSupport.choices(spring)
+                : List.of(new LlmChoice(0, assistantMessage(spring, content), finishReason)),
         usage, Instant.now());
   }
 
@@ -227,6 +237,7 @@ public abstract class OpenAiCompatibleProviderAdapter implements LlmProviderAdap
     LlmMessage m = LlmMessage.assistant(content);
     if (spring.getResult() != null) {
       m.setToolCalls(com.llmate.provider.OpenAiChatSupport.toolCalls(spring.getResult().getOutput()));
+      m.setRefusal(com.llmate.provider.OpenAiChatSupport.refusal(spring.getResult().getOutput()));
     }
     return m;
   }

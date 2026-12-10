@@ -105,6 +105,14 @@ class OpenAiControllerTest {
     }
 
     @Test
+    void streamReportsLengthFinishReason() {
+        var last = com.llmate.model.LlmStreamChunk.builder().id("s").provider("a").model("m").deltaContent("")
+                .finished(true).finishReason("length").build();
+        var out = OpenAiController.sse(reactor.core.publisher.Flux.just(last), "m", false).map(e -> e.data()).collectList().block();
+        assertThat(out.get(0)).contains("\"finish_reason\":\"length\"");
+    }
+
+    @Test
     void errorsUseTheOpenAiBody() throws Exception {
         var f = RouterTestSupportAccess.failing("a",
                 new LlmProviderException("a", "slow down", 429, LlmFailureKind.RATE_LIMIT, null, null));
@@ -127,9 +135,20 @@ class OpenAiControllerTest {
         m.perform(get("/v1/models")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.object").value("list"))
                 .andExpect(jsonPath("$.data[0].object").value("model"))
-                .andExpect(jsonPath("$.data[0].owned_by").value("llmate"));
+                .andExpect(jsonPath("$.data[0].owned_by").isString());
+        m.perform(get("/v1/models/fast")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.owned_by").value("llmate"));
         m.perform(get("/v1/models/nope")).andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error.code").value("model_not_found"));
+    }
+
+    @Test
+    void ownedByIsTheProviderTypeOfAConfiguredGroup() throws Exception {
+        MockMvc m = mvc(RouterTestSupportAccess.scriptedGroup("g", "x", "grp"));
+        m.perform(get("/v1/models/grp")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.owned_by").value("openai-compatible"));
+        m.perform(get("/v1/models")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].owned_by").value("openai-compatible"));
     }
 
     @Test
@@ -168,5 +187,15 @@ class OpenAiControllerTest {
                 .containsEntry("x-ratelimit-limit-tokens", "1000").containsKey("x-ratelimit-remaining-tokens")
                 .containsEntry("x-ratelimit-reset-requests", "60s");
         assertThat(OpenAiController.rateLimitHeaders(dr, "plain-provider/m")).isEmpty();
+    }
+
+    @Test
+    void nIsForwardedAsProviderOptionAndRefusedWithStream() {
+        var req = OpenAiController.toChatRequest(java.util.Map.of("model", "m", "n", 3,
+                "messages", java.util.List.of(java.util.Map.of("role", "user", "content", "hi"))), java.util.Map.of());
+        assertThat(req.getProviderOptions()).containsEntry("n", 3);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> OpenAiController.toChatRequest(java.util.Map.of("model", "m", "n", 2,
+                "stream", true, "messages", java.util.List.of(java.util.Map.of("role", "user", "content", "hi"))), java.util.Map.of()))
+                .isInstanceOf(OpenAiController.OpenAiBadRequest.class);
     }
 }

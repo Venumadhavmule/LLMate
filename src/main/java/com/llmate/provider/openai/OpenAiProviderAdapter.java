@@ -230,6 +230,7 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
         try {
             OpenAiEmbeddingOptions options = OpenAiEmbeddingOptions.builder()
                     .model(request.getModel() != null ? request.getModel() : "text-embedding-3-small")
+                    .dimensions(request.getDimensions()).user(request.getUser())
                     .build();
             EmbeddingRequest req = new EmbeddingRequest(request.getInputs(), options);
             var response = embeddingModel.call(req);
@@ -259,19 +260,41 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
 
     // ── Advanced Capabilities ─────────────────────────────────
 
+    /**
+     * Spring AI image options of a request: only what the caller sent is set (size {@code WxH}, quality, style,
+     * {@code response_format}, {@code user}), nothing is invented, as {@code gpt-image-1} rejects dall-e values.
+     */
+    public static org.springframework.ai.openai.OpenAiImageOptions imageOptions(LlmImageRequest request, String defaultModel) {
+        var b = org.springframework.ai.openai.OpenAiImageOptions.builder()
+                .model(request.getModel() != null ? request.getModel() : defaultModel)
+                .n(request.getN() != null ? request.getN() : 1);
+        if (request.getSize() != null && request.getSize().matches("\\d+x\\d+")) {
+            String[] wh = request.getSize().split("x");
+            b.width(Integer.parseInt(wh[0])).height(Integer.parseInt(wh[1]));
+        }
+        if (request.getQuality() != null) {
+            b.quality(request.getQuality());
+        }
+        if (request.getStyle() != null) {
+            b.style(request.getStyle());
+        }
+        var o = request.getOptions() == null ? java.util.Map.<String, Object>of() : request.getOptions();
+        if (o.get("response_format") instanceof String rf) {
+            b.responseFormat(rf);
+        }
+        if (o.get("user") instanceof String u) {
+            b.user(u);
+        }
+        return b.build();
+    }
+
     @Override
     public LlmImageResponse generateImage(LlmImageRequest request) {
         if (imageModel.isEmpty()) {
             throw new UnsupportedOperationException("OpenAI image generation is not configured");
         }
         try {
-            org.springframework.ai.image.ImageOptions options = org.springframework.ai.openai.OpenAiImageOptions
-                    .builder()
-                    .model(request.getModel() != null ? request.getModel() : "dall-e-3")
-                    .n(request.getN() != null ? request.getN() : 1)
-                    .width(1024)
-                    .height(1024)
-                    .build();
+            var options = imageOptions(request, "dall-e-3");
 
             var prompt = new org.springframework.ai.image.ImagePrompt(request.getPrompt(), options);
             var response = imageModel.get().call(prompt);
@@ -349,6 +372,10 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
             // toUpperCase()
             if (request.getSpeed() != null)
                 opts.speed(request.getSpeed().doubleValue());
+            if (request.getInstructions() != null)
+                opts.instructions(request.getInstructions());
+            if (request.getResponseFormat() != null)
+                opts.responseFormat(request.getResponseFormat());
 
             var prompt = new org.springframework.ai.audio.tts.TextToSpeechPrompt(request.getInput(), opts.build());
             var response = speechModel.get().call(prompt);
@@ -371,20 +398,45 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
             var response = moderationModel.get().call(prompt);
 
             boolean flagged = false;
+            java.util.Map<String, Boolean> categories = new java.util.LinkedHashMap<>();
+            java.util.Map<String, Double> scores = new java.util.LinkedHashMap<>();
             var modOutput = response.getResult().getOutput();
             if (modOutput != null && modOutput.getResults() != null && !modOutput.getResults().isEmpty()) {
                 var firstHit = modOutput.getResults().get(0);
                 if (firstHit != null) {
                     flagged = firstHit.isFlagged();
+                    var c = firstHit.getCategories();
+                    if (c != null) {
+                        categories.put("sexual", c.isSexual());
+                        categories.put("hate", c.isHate());
+                        categories.put("harassment", c.isHarassment());
+                        categories.put("self-harm", c.isSelfHarm());
+                        categories.put("sexual/minors", c.isSexualMinors());
+                        categories.put("hate/threatening", c.isHateThreatening());
+                        categories.put("violence/graphic", c.isViolenceGraphic());
+                        categories.put("self-harm/intent", c.isSelfHarmIntent());
+                        categories.put("self-harm/instructions", c.isSelfHarmInstructions());
+                        categories.put("harassment/threatening", c.isHarassmentThreatening());
+                        categories.put("violence", c.isViolence());
+                    }
+                    var sc = firstHit.getCategoryScores();
+                    if (sc != null) {
+                        scores.put("sexual", sc.getSexual());
+                        scores.put("hate", sc.getHate());
+                        scores.put("harassment", sc.getHarassment());
+                        scores.put("self-harm", sc.getSelfHarm());
+                        scores.put("sexual/minors", sc.getSexualMinors());
+                        scores.put("hate/threatening", sc.getHateThreatening());
+                        scores.put("violence/graphic", sc.getViolenceGraphic());
+                        scores.put("self-harm/intent", sc.getSelfHarmIntent());
+                        scores.put("self-harm/instructions", sc.getSelfHarmInstructions());
+                        scores.put("harassment/threatening", sc.getHarassmentThreatening());
+                        scores.put("violence", sc.getViolence());
+                    }
                 }
             }
 
-            return new LlmModerationResponse(
-                    providerId(),
-                    request.getModel(),
-                    flagged,
-                    java.util.Collections.emptyMap(),
-                    java.util.Collections.emptyMap());
+            return new LlmModerationResponse(providerId(), request.getModel(), flagged, categories, scores);
         } catch (Exception ex) {
             throw mapException(providerId(), ex);
         }
@@ -398,6 +450,8 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
         // ask for the usage chunk of a stream (only sent by Spring AI on streaming calls); cost and limits need it
         opts.streamUsage(!com.llmate.provider.StreamUsage.disabled(req));
     com.llmate.provider.OpenAiChatSupport.applyHeaders(opts, req);
+    com.llmate.provider.OpenAiChatSupport.applyN(opts, req);
+    com.llmate.provider.OpenAiChatSupport.applyPassthrough(opts, req);
         if (req.getTemperature() != null)
             opts.temperature((double) req.getTemperature());
         if (req.getMaxTokens() != null)
@@ -443,7 +497,8 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
             usage = com.llmate.provider.UsageDetails.apply(LlmUsage.of(p, c), u);
         }
         return new LlmChatResponse(UUID.randomUUID().toString(), providerId(), req.getModel(),
-                List.of(new LlmChoice(0, assistantMessage(spring, content), finishReason)),
+                spring.getResults().size() > 1 ? com.llmate.provider.OpenAiChatSupport.choices(spring)
+                : List.of(new LlmChoice(0, assistantMessage(spring, content), finishReason)),
                 usage, Instant.now());
     }
 
@@ -455,6 +510,7 @@ public class OpenAiProviderAdapter implements LlmProviderAdapter {
     LlmMessage m = LlmMessage.assistant(content);
     if (spring.getResult() != null) {
       m.setToolCalls(com.llmate.provider.OpenAiChatSupport.toolCalls(spring.getResult().getOutput()));
+      m.setRefusal(com.llmate.provider.OpenAiChatSupport.refusal(spring.getResult().getOutput()));
     }
     return m;
   }
