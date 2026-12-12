@@ -31,7 +31,7 @@ flowchart TD
         Reg --> Compat["12x OpenAiCompatibleAdapters (Groq, DeepSeek, etc.)"]:::provider
     end
     
-    Filters --> Resilience["Resilience4j (Retry / Circuit Breaker)"]:::aux
+    Filters --> Resilience["RetryPolicy / Cooldowns / Fallbacks"]:::aux
     Filters --> Metrics["Micrometer (Prometheus Metrics)"]:::aux
 ```
 
@@ -82,6 +82,7 @@ The Router (`LlmRouter`) takes the user-requested `model` string and evaluates i
 Once the target provider is identified (e.g., `openai`), the Gateway retrieves the specific implementation from the `ProviderRegistry`. 
 - **Dedicated Starters:** OpenAI, Anthropic, Mistral, and Ollama use official Spring AI Boot Starters.
 - **OpenAI-Compatible Adapters:** 12 providers (like DeepSeek, Groq, Perplexity) extend `OpenAiCompatibleProviderAdapter`, reusing OpenAI's interaction schema but directing API calls to custom base URLs and utilizing custom headers/API keys.
+- **OpenAI Wire Adapter (`openai-passthrough`):** `OpenAiWireAdapter` talks plain HTTP to an OpenAI-compatible upstream without Spring AI. On `/v1/chat/completions` the caller's body (`wireBody`) is forwarded with `model` rewritten and `x_llmate` removed, and the upstream response body, SSE frames and error body (`LlmException.upstreamBody`, returned by `OpenAiExceptionHandler`) go back unchanged. Retries, cooldowns and fallbacks use the parsed form as for any adapter; a fallback to a non-wire deployment returns the adapted shape.
 
 ### 5. Exception Handling (`GlobalExceptionHandler`)
 Any exception thrown (e.g., `LlmRateLimitException`, `LlmAuthException`) bubbles up to the `@ControllerAdvice` (`GlobalExceptionHandler`). This layer maps the internal `LlmException` variants into standard HTTP responses (401, 429, 502) and normalizes them into `ErrorDto` format.
@@ -125,7 +126,7 @@ LLMate utilizes **Spring AI 1.0.0-M6**, orchestrated via the `spring-ai-bom`.
 
 1. **Dependency Management:** The POM imports the BOM to unify versions across all Spring AI starters, preventing classpath conflicts.
 2. **Starters (`spring-ai-*-spring-boot-starter`):** Includes OpenAI, Anthropic, Ollama, and Mistral. Each starter auto-configures its underlying connection beans conditionally.
-3. **Resilience4j:** Integrated (`resilience4j-spring-boot3`) to provide custom retry blocks and rate limiters natively.
+3. **Resilience:** the router's own `RetryPolicy`, cooldowns and fallback chains (no Resilience4j); the shared store has its own circuit breaker (`GuardedStore`).
 4. **Actuator & Micrometer:** Configured for automatic export of health metrics and Prometheus-scraped endpoint observations.
 
 ## Adding a New Provider

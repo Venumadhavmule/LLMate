@@ -49,8 +49,8 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
  * ─────────────────────────────────────────────────────
  */
 @SpringBootApplication(exclude = {
-        org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration.class,
-        org.springframework.ai.autoconfigure.vectorstore.pgvector.PgVectorStoreAutoConfiguration.class
+        // org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration.class,
+        org.springframework.ai.vectorstore.pgvector.autoconfigure.PgVectorStoreAutoConfiguration.class
 })
 public class LLMateApplication {
 
@@ -62,6 +62,13 @@ public class LLMateApplication {
                 |         Starting on http://localhost:8080             |
                 +======================================================+
                 """);
-        SpringApplication.run(LLMateApplication.class, args);
+        SpringApplication app = new SpringApplication(LLMateApplication.class);
+        // The router owns retries: Spring AI's own RetryTemplate (10 attempts, up to 3 min of
+        // backoff) must not run underneath it. Lowest precedence, so users can still override.
+        // Audio uploads (/audio/transcriptions): OpenAI's 25 MB limit instead of Spring's 1 MB default.
+        app.setDefaultProperties(java.util.Map.of("spring.ai.retry.max-attempts", "1",
+                "spring.servlet.multipart.max-file-size", "25MB",
+                "spring.servlet.multipart.max-request-size", "26MB"));
+        app.run(args);
     }
 }

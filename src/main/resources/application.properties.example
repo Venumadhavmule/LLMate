@@ -190,6 +190,15 @@ llmate.routing.default-model=gemini-2.5-flash-lite
 llmate.routing.aliases.fast=openai/gpt-4o-mini
 llmate.routing.aliases.smart=anthropic/claude-3-5-sonnet-20241022
 llmate.routing.aliases.powerful=openai/gpt-4o
+
+# Exact prompt token counts for models without a built-in tokenizer (context-window check, budgets, token limits).
+# Model family prefix -> Hugging Face tokenizer.json (a path or an http(s) URL); the longest matching prefix wins.
+# Off by default (the estimate is used). The native library is fetched by DJL on first use.
+#llmate.routing.tokenizers.llama-3=/models/llama-3/tokenizer.json
+#llmate.routing.tokenizers.mistral=https://huggingface.co/mistralai/Mistral-7B-v0.1/resolve/main/tokenizer.json
+# Use another com.llmate.routing.tokenizer.TokenizerProvider than the default (Hugging Face through DJL, found by
+# ServiceLoader): a public class with a no-argument constructor.
+#llmate.routing.tokenizer-provider=com.example.MyTokenizerProvider
 llmate.routing.aliases.cheap=googlegenai/gemini-2.5-flash-lite
 llmate.routing.aliases.local=ollama/llama3.2
 llmate.routing.aliases.haiku=anthropic/claude-3-5-haiku-20241022
@@ -208,15 +217,53 @@ llmate.routing.fallbacks[0]=openai/gpt-4o-mini
 llmate.routing.fallbacks[1]=anthropic/claude-3-5-haiku-20241022
 llmate.routing.fallbacks[2]=ollama/llama3.2
 
+# ---------------------------------------------------------
+# Router: retries, fallback chains, strict resolution
+#   Retries are owned by the router (Spring AI's own retry is forced to 1 attempt).
+#   See _arnaud/README-router.md and _arnaud/DONE-router-parity-LiteLLM.md
+# ---------------------------------------------------------
+# Retries after the first attempt (default 2). Per failure kind: rate-limit, timeout, connection,
+# internal-server, service-unavailable, bad-gateway, bad-request, authentication, not-found, default
+#llmate.routing.retry.num-retries=2
+#llmate.routing.retry.per-error.rate-limit=4
+#llmate.routing.retry.per-group.fast.rate-limit=0
+#llmate.routing.retry.initial-delay=PT0.5S
+#llmate.routing.retry.max-delay=PT8S
+#llmate.routing.retry.jitter=PT0.75S
+#llmate.routing.retry.retry-after=PT0S
+#
+# Per-group fallback chains (key = model name as requested, or *). Entries: alias or provider/model.
+# The flat llmate.routing.fallbacks[] list above is the "*" chain.
+#llmate.routing.fallback-chains.gpt-4o[0]=anthropic/claude-3-5-sonnet-20241022
+#llmate.routing.fallback-chains.*[0]=ollama/llama3.2
+# Used only for a context-window overflow / a content-policy violation:
+#llmate.routing.context-window-fallbacks.gpt-4o-mini[0]=openai/gpt-4o
+#llmate.routing.content-policy-fallbacks.*[0]=mistral/mistral-large-latest
+#llmate.routing.max-fallbacks=5
+#llmate.routing.fallback-on-bad-request=true
+# Streams: continue on the next target even after text was sent (partial text passed as assistant prefix)
+#llmate.routing.mid-stream-fallback=false
+#
+# Resolution
+#llmate.routing.auto-detect-provider=true
+#llmate.routing.strict-resolution=false
+# A provider/model shorthand runs as a one-deployment group (cooldowns, limits, stats), like a LiteLLM
+# "provider/*" wildcard deployment. Default true; false keeps the plain call.
+#llmate.routing.implicit-deployments=true
+#llmate.routing.provider-default-models.ollama=llama3.2
+#
+# Failure injection for testing retries/fallbacks: send "providerOptions":
+#   {"mock_failure":"server_error|rate_limit|context_window|content_policy|auth|timeout","mock_failure_count":2}
+#llmate.testing.mocks-enabled=false
+
 
 # =========================================================
-# RESILIENCE CONFIGURATION
+# RESILIENCE CONFIGURATION (legacy)
 # =========================================================
+# Only retry-max-attempts is still read: attempts - 1 is the default num_retries when
+# llmate.routing.retry.num-retries is unset (prefer that one). retry-wait-duration still binds but
+# is ignored (Resilience4j was removed); the old circuit-breaker keys no longer exist and stop startup.
 llmate.resilience.retry-max-attempts=3
-llmate.resilience.retry-wait-duration=PT1S
-llmate.resilience.circuit-breaker-enabled=true
-llmate.resilience.failure-rate-threshold=50
-llmate.resilience.wait-duration-in-open-state=PT30S
 
 
 # =========================================================
@@ -225,6 +272,9 @@ llmate.resilience.wait-duration-in-open-state=PT30S
 management.endpoints.web.exposure.include=health,info,metrics,prometheus,env,loggers
 management.endpoint.health.show-details=always
 management.endpoint.health.show-components=always
+# Kubernetes probes: /actuator/health/liveness and /actuator/health/readiness (readiness also needs the llmate indicator UP)
+management.endpoint.health.probes.enabled=true
+management.endpoint.health.group.readiness.include=readinessState,llmate
 
 
 # =========================================================
@@ -245,3 +295,74 @@ spring.ai.chat.observations.include-completion=true
 spring.ai.chat.observations.include-prompt=true
 spring.ai.embedding.observations.include-completion=true
 management.tracing.sampling.probability=1.0
+
+# =========================================================
+# Complexity router (LiteLLM complexity_router): a request for model "auto" goes to the model of its tier
+# =========================================================
+#llmate.routing.complexity-enabled=true
+#llmate.routing.complexity-tiers.simple=openai/gpt-4o-mini
+#llmate.routing.complexity-tiers.reasoning=openai/gpt-4o
+# legacy (default): integer keyword scorer; weighted: LiteLLM's heuristic scorer (7 weighted dimensions, float score)
+#llmate.routing.complexity-scorer=weighted
+#llmate.routing.complexity-score-boundaries.simple-medium=0.15
+#llmate.routing.complexity-score-boundaries.medium-complex=0.35
+#llmate.routing.complexity-score-boundaries.complex-reasoning=0.60
+#llmate.routing.complexity-dimension-weights.codePresence=0.30
+#llmate.routing.complexity-reasoning-override-min-score=0.15
+# classifier: heuristic (default) | llm | heuristic-first | hybrid (the last two ask complexity-classifier-model only when unsure)
+#llmate.routing.complexity-classifier=hybrid
+#llmate.routing.complexity-classifier-model=openai/gpt-4o-mini
+#llmate.routing.complexity-hybrid-boundary-margin=0.05
+#llmate.routing.complexity-heuristic-first-max-tier=simple
+# image / audio requests never land on a tier model declared without that capability (moves up, then default model, else 400)
+#llmate.routing.complexity-modality-routing=true
+#llmate.routing.complexity-default-model=openai/gpt-4o
+# a stuck task (the newest tool call repeated 3 times in the last 6) moves one tier up; a session keeps its first tier
+#llmate.routing.complexity-stall-escalation=true
+#llmate.routing.complexity-session-affinity=true
+#llmate.routing.complexity-session-affinity-ttl=1h
+
+# Quality router (LiteLLM quality_router): a request for model "auto-quality" goes to the model whose keyword it contains, else to the
+# model group at the quality tier its complexity maps to (simple=1 medium=2 complex=3 reasoning=4; next higher tier, then lower).
+# Each available model group declares on its model-list entry: quality-tier, routing-keywords[], routing-order, input-cost-per-million
+#llmate.routing.quality-routers.auto-quality.available-models=small,mid,big
+#llmate.routing.quality-routers.auto-quality.default-model=mid
+#llmate.routing.quality-routers.auto-quality.complexity-to-quality.simple=1
+
+# LAR-1 routing (LiteLLM routing_strategy lar1): providerOptions.lar1 {confidence, evidence[], time} picks a deployment type;
+# deployments declare it with the tag lar1:cloud-smart | lar1:cloud-fast | lar1:local | lar1:deep (none of the type: normal pick)
+#llmate.routing.lar1=true
+#llmate.routing.lar1-confidence-threshold-low=0.3
+#llmate.routing.lar1-confidence-threshold-medium=0.5
+#llmate.routing.lar1-confidence-threshold-high=0.7
+
+# =========================================================
+# Auto (semantic) router (LiteLLM auto_router): model "smart" goes to the route whose utterances are closest
+# =========================================================
+#llmate.routing.auto-routers.smart.embedding-model=openai/text-embedding-3-small
+#llmate.routing.auto-routers.smart.default-model=openai/gpt-4o-mini
+#llmate.routing.auto-routers.smart.routes[0].target=openai/gpt-4o
+#llmate.routing.auto-routers.smart.routes[0].utterances[0]=write a function that parses a csv file
+#llmate.routing.auto-routers.smart.routes[0].utterances[1]=debug this stack trace
+#llmate.routing.auto-routers.smart.routes[0].threshold=0.5
+
+# OpenAI wire passthrough (provider type openai-passthrough): the caller's /v1/chat/completions body goes to the upstream as is
+# (unknown fields, logprobs...), only model and x_llmate are rewritten; the upstream body, stream frames and error body come back unchanged.
+# If the group falls back to a deployment of another type, the answer has the adapted shape.
+#llmate.model-list[0].name=gpt-4o
+#llmate.model-list[0].provider=openai-passthrough
+#llmate.model-list[0].model=gpt-4o
+#llmate.model-list[0].api-key=${OPENAI_API_KEY}
+#llmate.model-list[0].base-url=https://api.openai.com/v1
+# Endpoints without their own handler (files, batches, images/edits, vector stores...) are forwarded verbatim to an openai-passthrough
+# deployment of the model group named by the x-llmate-model header, the body's "model", or this default (needed for model-less calls like GET /v1/files).
+#llmate.openai-passthrough.default-model=gpt-4o
+
+# Azure OpenAI on the wire (provider type azure-openai-passthrough): /openai/deployments/{model}/... with api-version, api-key or Entra
+# (azure-ad-token / azure-ad.*); files, batches... go to /openai/{path}?api-version=. Same raw behaviour as openai-passthrough.
+#llmate.model-list[1].name=gpt-4o
+#llmate.model-list[1].provider=azure-openai-passthrough
+#llmate.model-list[1].model=my-gpt4o-deployment
+#llmate.model-list[1].base-url=https://my-resource.openai.azure.com
+#llmate.model-list[1].api-key=${AZURE_OPENAI_API_KEY}
+#llmate.model-list[1].api-version=2024-10-21

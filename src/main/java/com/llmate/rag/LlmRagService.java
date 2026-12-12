@@ -113,6 +113,32 @@ public class LlmRagService {
     return context.toString();
   }
 
+  /** A retrieved chunk with its keyword score. */
+  public record Hit(DocumentChunk chunk, int score) {
+  }
+
+  /** Top-k chunks for a query with their scores (used by the {@code file_search} tool of {@code /v1/responses}). */
+  public List<Hit> search(String query) {
+    String[] tokens = query.toLowerCase().split("\\s+");
+    List<Hit> hits = new ArrayList<>();
+    synchronized (documents) {
+      for (DocumentChunk chunk : documents) {
+        String lower = chunk.content().toLowerCase();
+        int score = 0;
+        for (String token : tokens) {
+          if (token.length() >= 3 && lower.contains(token)) {
+            score++;
+          }
+        }
+        if (score > 0) {
+          hits.add(new Hit(chunk, score));
+        }
+      }
+    }
+    hits.sort((a, b) -> Integer.compare(b.score(), a.score()));
+    return hits.size() > topK ? new ArrayList<>(hits.subList(0, topK)) : hits;
+  }
+
   /**
    * Get all ingested document IDs.
    */

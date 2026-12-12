@@ -1,0 +1,32 @@
+image:
+  repository: llmate
+  tag: latest
+  pullPolicy: IfNotPresent
+replicaCount: 1
+service:
+  port: 8080
+# Contents of an application.yml (llmate.model-list, llmate.routing ...), mounted as an extra Spring config file.
+config: |
+  llmate:
+    routing:
+      strategy: simple-shuffle
+# Provider keys, put in a Secret and exposed as environment variables (OPENAI_API_KEY ...).
+secretEnv: {}
+# Name of an existing Secret to use instead of secretEnv.
+existingSecret: ""
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 70
+resources: {}
+serviceMonitor:
+  enabled: false
+# Optional shared store so replicas share cooldowns, usage windows, response cache and session pins.
+# redis.enabled=true deploys a single Redis (no persistence) and points llmate.store at it;
+# or set redis.externalUrl to use an existing one.
+redis:
+  enabled: false
+  externalUrl: ""
+  image: redis:7-alpine
+  resources: {}

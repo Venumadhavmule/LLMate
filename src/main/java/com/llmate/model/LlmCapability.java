@@ -15,5 +15,6 @@ public enum LlmCapability {
     AUDIO_TRANSCRIPTION, // Audio -> text (Whisper)
     AUDIO_TTS, // Text -> audio (TTS)
     MODERATION, // Content safety moderation
+    PASSTHROUGH, // Any OpenAI endpoint forwarded verbatim (openai-passthrough deployments)
     MULTIMODAL // Multi-type input (image+audio+text in chat)
 }

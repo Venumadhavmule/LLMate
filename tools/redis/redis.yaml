@@ -1,0 +1,29 @@
+# Redis for the LLMate shared-store tests (local kind / minikube cluster).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llmate-redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: llmate-redis}
+  template:
+    metadata:
+      labels: {app: llmate-redis}
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          args: ["--save", "", "--appendonly", "no"]
+          ports: [{containerPort: 6379}]
+          readinessProbe:
+            exec: {command: ["redis-cli", "ping"]}
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: llmate-redis
+spec:
+  selector: {app: llmate-redis}
+  ports: [{port: 6379, targetPort: 6379}]

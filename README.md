@@ -49,7 +49,7 @@ Prefer a visual interface? Use **[LLMate Chat](https://github.com/Venumadhavmule
 - **SSE streaming** with both plain-text and structured JSON chunk formats
 - **Multimodal endpoints** — embeddings, image generation (DALL-E 3), audio transcription (Whisper), TTS, and content moderation
 - **RAG pipeline** — built-in document ingestion and retrieval-augmented generation via PGVector
-- **Resilience4j** retry + circuit breaker baked into the request pipeline
+- **Router retry policy** per error / per group with `Retry-After` and backoff, cooldowns and fallbacks (LiteLLM-style)
 - **Prometheus + Grafana** metrics at `/actuator/prometheus` with per-provider latency, token usage, and error rates
 
 ---
@@ -222,6 +222,17 @@ curl -X POST http://localhost:8080/api/v1/audio/tts \
   --output speech.mp3
 ```
 
+### POST /api/v1/audio/transcriptions — Speech-to-Text
+
+OpenAI's multipart shape (`file`, `model`, `language`, `prompt`, `response_format`, `temperature`; plus `provider`,
+`tags`, `num_retries`, `timeout`). Routed like the other calls (retries, fallbacks, cooldowns); `x-llmate-response-cost`
+is set when the audio duration is known (whisper). Uploads up to 25 MB (`spring.servlet.multipart.max-file-size`), 413 above.
+
+```bash
+curl -X POST http://localhost:8080/api/v1/audio/transcriptions \
+  -F file=@talk.mp3 -F model=whisper-1 -F provider=openai
+```
+
 ### POST /api/v1/moderation — Content Safety
 
 ```bash
@@ -389,10 +400,10 @@ docker compose up -d
 
 ### Request Pipeline
 
-1. **Pre-filters** run in order: audit logging (MDC context), metrics start, retry setup
+1. **Pre-filters** run in order: audit logging (MDC context), metrics start
 2. **LlmRouter** resolves the `model` field through 5 steps: LiteLLM shorthand → named alias → explicit provider/model → fallback chain → global default
 3. **Smart auto-detection** deduces provider from model name (`"gpt-4o"` → openai, `"claude-3"` → anthropic, `"gemini"` → googlegenai)
-4. **Resilience4j Retry** wraps the provider call with configurable retry + circuit breaker
+4. **Retry policy, cooldowns and fallbacks** (`RetryPolicy`, `Cooldowns`, `FallbackChains`) wrap the provider call
 5. **Provider adapter** makes the actual API call (Spring AI for native providers, HTTP client for OpenAI-compatible)
 6. **Post-filters** record latency, token counts, and completion status
 7. **Streaming** uses Project Reactor `Flux<LlmStreamChunk>` with automatic fallback on stream failure
@@ -428,7 +439,6 @@ src/main/java/com/llmate/
 │   ├── LlmRequestFilter.java        Filter interface (ordered pipeline)
 │   ├── AuditLoggingFilter.java       MDC + structured logging (order=5)
 │   ├── MetricsFilter.java            Micrometer/Prometheus metrics (order=10)
-│   └── RetryFilter.java              Resilience4j retry wrapper (order=50)
 ├── model/                            Unified request/response types (18 classes)
 ├── dto/                              JSON API shapes (12 classes)
 ├── config/
@@ -554,7 +564,7 @@ The JAR is self-contained with an embedded Tomcat server. Set environment variab
 | Runtime      | Java 21, Spring Boot 3.3.4              |
 | AI Framework | Spring AI 1.0.0-M6 (OpenAI, Anthropic, Ollama, Mistral starters) |
 | Streaming    | Project Reactor (Flux)                  |
-| Resilience   | Resilience4j 2.2.0 (retry + circuit breaker) |
+| Resilience   | own retry policy + cooldowns; circuit breaker around the shared store (`GuardedStore`) |
 | Metrics      | Micrometer + Prometheus Registry        |
 | RAG          | PGVector Store (optional)               |
 | Build        | Maven, single module                    |

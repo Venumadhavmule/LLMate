@@ -3,4 +3,3 @@ com.llmate.routing.LlmRouter
 com.llmate.provider.ProviderRegistry
 com.llmate.filter.AuditLoggingFilter
 com.llmate.filter.MetricsFilter
-com.llmate.filter.RetryFilter

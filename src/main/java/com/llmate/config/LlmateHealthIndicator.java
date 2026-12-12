@@ -2,8 +2,8 @@ package com.llmate.config;
 
 import com.llmate.provider.LlmProviderAdapter;
 import com.llmate.provider.ProviderRegistry;
-import org.springframework.boot.actuate.health.Health;
-import org.springframework.boot.actuate.health.HealthIndicator;
+import org.springframework.boot.health.contributor.Health;
+import org.springframework.boot.health.contributor.HealthIndicator;
 import org.springframework.stereotype.Component;
 
 import java.util.LinkedHashMap;
@@ -41,9 +41,12 @@ import java.util.Map;
 public class LlmateHealthIndicator implements HealthIndicator {
 
     private final ProviderRegistry registry;
+    private final org.springframework.beans.factory.ObjectProvider<com.llmate.gateway.LlmGateway> gateway;
 
-    public LlmateHealthIndicator(ProviderRegistry registry) {
+    public LlmateHealthIndicator(ProviderRegistry registry,
+                                 org.springframework.beans.factory.ObjectProvider<com.llmate.gateway.LlmGateway> gateway) {
         this.registry = registry;
+        this.gateway = gateway;
     }
 
     @Override
@@ -59,14 +62,24 @@ public class LlmateHealthIndicator implements HealthIndicator {
         Map<String, Object> details = new LinkedHashMap<>();
         boolean anyUp = false;
 
+        com.llmate.gateway.LlmGateway gw0 = gateway.getIfAvailable();
         for (LlmProviderAdapter adapter : registry.all()) {
-            boolean available = adapter.isAvailable();
+            boolean available = gw0 != null ? gw0.cooldowns().isAvailable(adapter) : adapter.isAvailable();
             details.put(adapter.providerId(), available ? "UP" : "DOWN");
             if (available) anyUp = true;
         }
 
+        com.llmate.gateway.LlmGateway gw = gateway.getIfAvailable();
+        if (gw != null && gw.cooldowns().enabled()) {
+            Map<String, String> cooling = new LinkedHashMap<>();
+            gw.cooldowns().active().forEach((k, d) -> cooling.put(k, d.toMillis() + " ms left"));
+            details.put("coolingDown", cooling);
+        }
+
         details.put("registeredProviders", registry.size());
-        details.put("availableProviders",  registry.availableCount());
+        details.put("availableProviders",  gw0 != null
+                ? registry.all().stream().filter(gw0.cooldowns()::isAvailable).count()
+                : registry.availableCount());
 
         return (anyUp ? Health.up() : Health.down())
             .withDetails(details)

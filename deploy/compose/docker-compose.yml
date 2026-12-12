@@ -1,0 +1,28 @@
+# LLMate + Ollama + Redis (shared store) + Prometheus. Run from the repository root:
+#   docker compose -f deploy/compose/docker-compose.yml up -d --build
+# Provider keys: export OPENAI_API_KEY / ANTHROPIC_API_KEY before starting.
+services:
+  llmate:
+    build: ../..
+    ports: ["8080:8080"]
+    environment:
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      LLMATE_STORE_TYPE: redis
+      LLMATE_STORE_REDIS_URL: redis://redis:6379
+      MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health,info,metrics,prometheus
+      MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: "true"
+    depends_on: [redis, ollama]
+  ollama:
+    image: ollama/ollama:latest
+    ports: ["11434:11434"]
+    volumes: [ollama-data:/root/.ollama]
+  redis:
+    image: redis:7-alpine
+  prometheus:
+    image: prom/prometheus:latest
+    ports: ["9090:9090"]
+    volumes: ["./prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    depends_on: [llmate]
+volumes:
+  ollama-data:

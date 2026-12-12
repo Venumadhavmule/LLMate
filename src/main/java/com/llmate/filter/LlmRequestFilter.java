@@ -13,7 +13,7 @@ import com.llmate.model.LlmChatResponse;
  * <ol>
  *   <li>order=5   — {@link AuditLoggingFilter}  (MDC + structured logging)</li>
  *   <li>order=10  — {@link MetricsFilter}        (Micrometer metrics)</li>
- *   <li>order=50  — {@link RetryFilter}          (Resilience4j retry)</li>
+ *   <li>order=50  — (free; retries are now owned by the router call loop)</li>
  * </ol>
  *
  * <p>To add a custom filter:

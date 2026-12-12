@@ -25,6 +25,19 @@ public class GlobalExceptionHandler {
     return buildResponse(LlmErrorCode.LLM_BAD_REQUEST, ex.getMessage(), null);
   }
 
+  @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+  public ResponseEntity<ErrorDto> handleTooLarge(org.springframework.web.multipart.MaxUploadSizeExceededException ex) {
+    log.warn("Upload too large: {}", ex.getMessage());
+    return ResponseEntity.status(413).body(ErrorDto.of("PayloadTooLarge",
+        "uploaded file is too large (spring.servlet.multipart.max-file-size, default 25MB)"));
+  }
+
+  @ExceptionHandler(UnsupportedOperationException.class)
+  public ResponseEntity<ErrorDto> handleUnsupported(UnsupportedOperationException ex) {
+    log.warn("Unsupported capability: {}", ex.getMessage());
+    return ResponseEntity.badRequest().body(ErrorDto.of("UnsupportedCapability", ex.getMessage()));
+  }
+
   @ExceptionHandler(LlmException.class)
   public ResponseEntity<ErrorDto> handleLlmException(LlmException ex) {
     LlmErrorCode code = ex.getErrorCode();
@@ -42,11 +55,18 @@ public class GlobalExceptionHandler {
       case LLM_PROVIDER_NOT_FOUND -> "Check available providers at GET /api/v1/providers";
       case LLM_AUTH_FAILED -> "The API key configured for this provider is invalid or missing.";
       case LLM_RATE_LIMIT -> "The provider returned HTTP 429. Retry after a short delay.";
+      case LLM_BUDGET_EXCEEDED -> "The spend budget of every candidate deployment or provider is used up for its current window.";
       case LLM_PROVIDER_ERROR -> "The upstream LLM provider returned an error. Check provider status and model name.";
       default -> null;
     };
 
-    return buildResponse(code, ex.getMessage(), hint);
+    ResponseEntity<ErrorDto> res = buildResponse(code, ex.getMessage(), hint);
+    if (ex.retryAfter() != null) {
+      // seconds until the window resets (or the provider's Retry-After), at least one
+      long secs = Math.max(1, (ex.retryAfter().toMillis() + 999) / 1000);
+      return ResponseEntity.status(res.getStatusCode()).header("Retry-After", String.valueOf(secs)).body(res.getBody());
+    }
+    return res;
   }
 
   @ExceptionHandler(Exception.class)

@@ -18,6 +18,16 @@ public class LlmTranscriptionResponse {
   private String language;
   private Double duration;
   private List<Segment> segments;
+  /** Token usage when the provider bills by token (gpt-4o-transcribe); null for per-second models (whisper). */
+  private TokenUsage tokenUsage;
+
+  public LlmTranscriptionResponse(String provider, String model, String text, String language, Double duration,
+      List<Segment> segments) {
+    this(provider, model, text, language, duration, segments, null);
+  }
+
+  /** Input tokens split into audio and text, and the output tokens. */
+  public record TokenUsage(long audioTokens, long textTokens, long outputTokens) { }
 
   @Data
   @Builder
